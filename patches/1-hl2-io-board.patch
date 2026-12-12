@@ -1,0 +1,299 @@
+diff --git a/Project Files/Source/Console/CAT/CATCommands.cs b/Project Files/Source/Console/CAT/CATCommands.cs
+index 9c0eda0..38be8a8 100644
+--- a/Project Files/Source/Console/CAT/CATCommands.cs	
++++ b/Project Files/Source/Console/CAT/CATCommands.cs	
+@@ -6922,6 +6922,48 @@ namespace Thetis
+             }
+         }
+ 
++		// VA2CST: Starts (1) or stops (0) an HL2 IO Board auto tune (same as CTRL+TUN), or reads if one is in progress
++		public string ZZTT(string s)
++		{
++			if (s.Length == parser.nSet && (s == "0" || s == "1"))
++			{
++				if (s == "1")
++					console.HL2TunerRequest(false);
++				else
++					console.HL2TunerStop();
++				return "";
++			}
++			else if (s.Length == parser.nGet)
++			{
++				if (console.HL2AutoTuneActive)
++					return "1";
++				else
++					return "0";
++			}
++			else
++			{
++				return parser.Error1;
++			}
++		}
++
++		// VA2CST: Sends the tuner reset/bypass command through the HL2 IO Board (same as SHIFT+TUN). AH-4: pass-thru, LDG: toggles bypass. Set accepts only 1, read always returns 0
++		public string ZZTY(string s)
++		{
++			if (s.Length == parser.nSet && s == "1")
++			{
++				console.HL2TunerRequest(true);
++				return "";
++			}
++			else if (s.Length == parser.nGet)
++			{
++				return "0";
++			}
++			else
++			{
++				return parser.Error1;
++			}
++		}
++
+ 		// Sets or reads the TUN button on/off status
+ 		public string ZZTU(string s)
+ 		{
+diff --git a/Project Files/Source/Console/CAT/CATParser.cs b/Project Files/Source/Console/CAT/CATParser.cs
+index 11769bf..bc0c468 100644
+--- a/Project Files/Source/Console/CAT/CATParser.cs	
++++ b/Project Files/Source/Console/CAT/CATParser.cs	
+@@ -1310,12 +1310,18 @@ namespace Thetis
+ 				case "ZZTS":
+ 					rtncmd = cmdlist.ZZTS();
+ 					break;
++				case "ZZTT":                            // VA2CST: HL2 IO Board auto tune
++					rtncmd = cmdlist.ZZTT(suffix);
++					break;
+ 				case "ZZTU":
+ 					rtncmd = cmdlist.ZZTU(suffix);
+ 					break;
+ 				case "ZZTV":
+                     rtncmd = cmdlist.ZZTV(suffix);
+                     break;
++				case "ZZTY":                            // VA2CST: HL2 IO Board tuner reset/bypass
++					rtncmd = cmdlist.ZZTY(suffix);
++					break;
+ 				case "ZZTX":
+ 					rtncmd = cmdlist.ZZTX(suffix);
+ 					break;
+diff --git a/Project Files/Source/Console/CAT/CATStructs.xml b/Project Files/Source/Console/CAT/CATStructs.xml
+index 128feed..24cad3d 100644
+--- a/Project Files/Source/Console/CAT/CATStructs.xml	
++++ b/Project Files/Source/Console/CAT/CATStructs.xml	
+@@ -952,6 +952,20 @@
+ 		<ngetparms>0</ngetparms>
+ 		<nansparms>1</nansparms>
+ 	</catstruct>
++	<catstruct code="ZZTT">
++		<desc>HL2 IO Board auto tune, same as CTRL+TUN (VA2CST)</desc>
++		<active>true</active>
++		<nsetparms>1</nsetparms>
++		<ngetparms>0</ngetparms>
++		<nansparms>1</nansparms>
++	</catstruct>
++	<catstruct code="ZZTY">
++		<desc>HL2 IO Board tuner reset/bypass, same as SHIFT+TUN (VA2CST)</desc>
++		<active>true</active>
++		<nsetparms>1</nsetparms>
++		<ngetparms>0</ngetparms>
++		<nansparms>1</nansparms>
++	</catstruct>
+ 	<catstruct code="ZZTU">
+ 		<desc>extended TUN status</desc>
+ 		<active>true</active>
+diff --git a/Project Files/Source/Console/Midi2CatCommands.cs b/Project Files/Source/Console/Midi2CatCommands.cs
+index 26e955c..b0d9bd0 100644
+--- a/Project Files/Source/Console/Midi2CatCommands.cs	
++++ b/Project Files/Source/Console/Midi2CatCommands.cs	
+@@ -6410,6 +6410,22 @@ namespace Thetis
+             return;
+         }
+ 
++        public void HL2AutoTune(int msg, MidiDevice device)  // VA2CST: HL2 IO Board auto tune via MIDI (same as CTRL+TUN)
++        {
++            if (msg > 0)                                        // VA2CST: Any press (button 127 or key velocity), release (0) is ignored
++                console.HL2TunerRequest(false);
++
++            return;
++        }
++
++        public void HL2TunerResetBypass(int msg, MidiDevice device)  // VA2CST: HL2 IO Board tuner reset/bypass via MIDI (same as SHIFT+TUN)
++        {
++            if (msg > 0)                                        // VA2CST: Any press (button 127 or key velocity), release (0) is ignored
++                console.HL2TunerRequest(true);
++
++            return;
++        }
++
+         //MW0LGE_21k9d
+         public void ZoomToBandRecall(int msg, MidiDevice device)
+         {
+diff --git a/Project Files/Source/Console/console.cs b/Project Files/Source/Console/console.cs
+index a7eb753..03cf0a0 100644
+--- a/Project Files/Source/Console/console.cs	
++++ b/Project Files/Source/Console/console.cs	
+@@ -25708,6 +25708,7 @@ namespace Thetis
+             WaitRF,
+             Tuning,
+             Fault,
++            Bypass,                                                 // VA2CST: Tuner reset/bypass requested (SHIFT+TUN)
+         }
+ 
+         public enum ProtocolEvent
+@@ -25722,9 +25723,56 @@ namespace Thetis
+         private AutoTuneState auto_tuning = AutoTuneState.Disabled; // MI0BOT: Holds state when the Auto TUN button is active
+         private int tune_timeout = 0;                               // MI0BOT: Auto tune timeout
+         private int fault_timeout = 0;                              
+-        const byte TUNE_TIMEOUT = 125;
++        private bool key_was_high = false;                          // VA2CST: Tracks In2 state for HIGH-to-LOW transition detection
++        private AutoTuneState hl2_remote_request = AutoTuneState.Idle; // VA2CST: Pending CAT/MIDI request (StartTune = auto tune, Bypass = tuner reset/bypass)
++        const byte TUNE_TIMEOUT = 225;                              // VA2CST: ~35 s, longer than IO Board firmware 0xFD timeout (30 s) (was 125 = ~20 s)
+         const byte FAULT_TIMEOUT = 50;
+ 
++        // VA2CST: Auto tune (same as CTRL+TUN) or tuner reset/bypass (same as SHIFT+TUN) requested by CAT (ZZTT / ZZTY) or MIDI
++        public void HL2TunerRequest(bool bypass)
++        {
++            if (this.InvokeRequired)
++            {
++                this.BeginInvoke(new Action(() => HL2TunerRequest(bypass)));
++                return;
++            }
++
++            // Only when the IO Board auto tune is ready, otherwise TUN would start a normal carrier
++            if (HardwareSpecific.Model != HPSDRModel.HERMESLITE ||
++                SetupForm.HL2IOBoardPresent == false ||
++                !PowerOn ||
++                chkTUN.Checked ||
++                (AutoTuneState.Idle != auto_tuning && AutoTuneState.Fault != auto_tuning))
++                return;
++
++            hl2_remote_request = bypass ? AutoTuneState.Bypass : AutoTuneState.StartTune;
++            chkTUN.Checked = true;                                  // Same path as a click on TUN
++        }
++
++        // VA2CST: Stops an auto tune in progress (same as releasing TUN)
++        public void HL2TunerStop()
++        {
++            if (this.InvokeRequired)
++            {
++                this.BeginInvoke(new Action(() => HL2TunerStop()));
++                return;
++            }
++
++            if (HL2AutoTuneActive)
++                chkTUN.Checked = false;
++        }
++
++        // VA2CST: True while an IO Board auto tune is in progress
++        public bool HL2AutoTuneActive
++        {
++            get
++            {
++                return AutoTuneState.StartTune == auto_tuning ||
++                       AutoTuneState.WaitRF == auto_tuning ||
++                       AutoTuneState.Tuning == auto_tuning;
++            }
++        }
++
+         bool AutoTuningHL2(ProtocolEvent protocolEvent)
+         {
+             bool returnCode = false;
+@@ -25734,7 +25782,9 @@ namespace Thetis
+             { 
+ 
+                 case ProtocolEvent.Start:                            // The tune key has been pressed
+-                    if (Control.ModifierKeys == Keys.Control &&
++                    AutoTuneState remoteRequest = hl2_remote_request;   // VA2CST: CAT/MIDI request, used only once
++                    hl2_remote_request = AutoTuneState.Idle;
++                    if ((Control.ModifierKeys == Keys.Control || AutoTuneState.StartTune == remoteRequest) &&    // VA2CST: or CAT/MIDI auto tune
+                     SetupForm.HL2IOBoardPresent == true &&
+                     (AutoTuneState.Idle == auto_tuning ||
+                     AutoTuneState.Fault == auto_tuning))
+@@ -25742,6 +25792,14 @@ namespace Thetis
+                         auto_tuning = AutoTuneState.StartTune;
+                         returnCode = true;
+                     }
++                    else if ((Control.ModifierKeys == Keys.Shift || AutoTuneState.Bypass == remoteRequest) &&  // VA2CST: SHIFT+TUN or CAT/MIDI = tuner reset/bypass
++                    SetupForm.HL2IOBoardPresent == true &&
++                    (AutoTuneState.Idle == auto_tuning ||
++                    AutoTuneState.Fault == auto_tuning))
++                    {
++                        auto_tuning = AutoTuneState.Bypass;                 // VA2CST: No RF, reset/bypass command sent on next I2C cycle
++                        returnCode = true;
++                    }
+                     break;
+ 
+                 case ProtocolEvent.Idle:                            // Protocol is idle
+@@ -25758,6 +25816,14 @@ namespace Thetis
+                             chkTUN.Text = "AUTO";
+                             break;
+ 
++                        case AutoTuneState.Bypass:                  // VA2CST: Send reset/bypass command (2), IO Board makes the 70 ms START pulse (AH-4: pass-thru, LDG: toggles bypass)
++                            ioBoard.writeRequest(IOBoard.Registers.REG_ANTENNA_TUNER, 2);
++                            auto_tuning = AutoTuneState.Idle;
++                            infoBar.Warning("");                            // VA2CST: Clear a previous fault message
++                            chkTUN.Text = "TUN";
++                            chkTUN.Checked = false;                         // VA2CST: Release TUN, no RF was sent
++                            break;
++
+                         case AutoTuneState.Fault:                  // Auto tune has had a fault time out the message
+                             if (fault_timeout++ >= FAULT_TIMEOUT)
+                             {
+@@ -25789,6 +25855,17 @@ namespace Thetis
+                 case ProtocolEvent.RequestRF:                               // Protocol has requested RF
+                     switch (auto_tuning)
+                     {
++                        case AutoTuneState.Idle:          // VA2CST: Hardware TUNE button pressed
++                            auto_tuning = AutoTuneState.Tuning;
++                            tune_timeout = 0;
++                            this.Invoke((Action)(() =>
++                            {
++                                chkTUN.Checked = true;
++                                chkTUN_CheckedChanged(this, EventArgs.Empty);
++                                chkTUN.Text = "AUTO";
++                            }));
++                            break;
++
+                         case AutoTuneState.WaitRF:
+                             auto_tuning = AutoTuneState.Tuning;
+                             chkTUN_CheckedChanged(this, EventArgs.Empty);   // Call CheckedChanged directly as the check flag is already true
+@@ -25929,7 +26006,29 @@ namespace Thetis
+ 
+                             if (status == 0)
+                             {
+-                                if (0 != ioBoard.readRegister(IOBoard.Registers.REG_FAULT))
++                                byte inputPins = (byte)ioBoard.readRegister(IOBoard.Registers.REG_INPUT_PINS);
++
++                                // VA2CST: Detect hardware TUNE button - In2 (KEY) LOW while idle
++                                // key_was_high ensures In2 was HIGH before going LOW (pull-up required)
++                                if ((inputPins & 0x04) == 0 && auto_tuning == AutoTuneState.Idle && key_was_high)
++                                {
++                                    // VA2CST: Hardware TUNE button - start tuning
++                                    auto_tuning = AutoTuneState.WaitRF;
++                                    tune_timeout = 0;
++                                    this.Invoke((Action)(() =>
++                                    {
++                                        chkTUN.Checked = true;
++                                        chkTUN_CheckedChanged(this, EventArgs.Empty);
++                                        chkTUN.Text = "AUTO";
++                                    }));
++                                    auto_tuning = AutoTuneState.Tuning;
++                                }
++                                else if ((inputPins & 0x04) == 0 && auto_tuning == AutoTuneState.Tuning)
++                                {
++                                    // VA2CST: Hardware TUNE in progress - keep RF going while KEY is LOW
++                                    AutoTuningHL2(ProtocolEvent.RequestRF);
++                                }
++                                else if (0 != ioBoard.readRegister(IOBoard.Registers.REG_FAULT))
+                                 {
+                                     TXInhibit = true;
+                                     infoBar.Warning("I/O Board: Fault Code " + ioBoard.readRegister(IOBoard.Registers.REG_FAULT).ToString());
+@@ -25940,7 +26039,9 @@ namespace Thetis
+                                     AutoTuningHL2((ProtocolEvent) ioBoard.readRegister(IOBoard.Registers.REG_ANTENNA_TUNER));
+                                 }
+ 
+-                                SetupForm.UpdateIOLedStrip(MOX, ioBoard.readRegister(IOBoard.Registers.REG_INPUT_PINS));
++                                SetupForm.UpdateIOLedStrip(MOX, inputPins);
++                                // VA2CST: Update KEY line state for transition detection
++                                key_was_high = (inputPins & 0x04) != 0;
+                             }
+                             break;
+ 
