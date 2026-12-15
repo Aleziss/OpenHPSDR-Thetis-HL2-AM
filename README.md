@@ -174,7 +174,7 @@ These changes are also included in this build.
 
 - **MIDI commands:** *HL2 Auto Tune* and *HL2 Tuner Reset/Bypass* (buttons, in the Midi2Cat command list).
 
-Companion IO Board firmware for the LDG AT-1000 Pro II:
+Companion IO Board firmware (LDG AT-1000 Pro II tuner with amplifier sequencer and interlock):
 [Aleziss/HL2IOBoard-LDG-AT1000-ProII](https://github.com/Aleziss/HL2IOBoard-LDG-AT1000-ProII)
 
 ---
