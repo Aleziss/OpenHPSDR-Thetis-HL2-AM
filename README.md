@@ -220,7 +220,7 @@ To go back to the original version, delete the new files and remove `.org` from 
 - [`patches/`](patches/) has the exact differences from stock 2.10.3.15, ready for `git apply`.
 - The modified source files are in [`Project Files/Source`](Project%20Files/Source). Every change is marked with `VA2CST` comments.
 
-Building: same as upstream Thetis (Visual Studio, **Release / x64**). <!-- VA2CST: confirm the Visual Studio version -->
+Building: same as upstream Thetis. Open `Project Files/Source/Thetis_VS2026.sln` and build **Release / x64**. Built and tested with **Visual Studio 2026 Community** (version 18.13.0, December 2026 feature update).
 
 To see all changes, search the source for `VA2CST`.
 
