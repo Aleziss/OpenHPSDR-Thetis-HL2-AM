@@ -54,7 +54,9 @@ Lets the positive modulation peaks go above 100 % while the negative peaks stay 
 | Positive peak | 100 – 300 % | 150 % | Maximum positive modulation |
 | Negative limit | 50 – 100 % | 95 % | Maximum negative modulation |
 
-Verified on an oscilloscope (direct on the dummy load, 1 kHz tone): negative side unchanged at 3.6 V, positive side from 4.4 V to 6.6 V, exactly ×1.50 at the 150 % setting.
+Verified on an oscilloscope, probe directly on the dummy load, 1 kHz tone: the negative side stayed at 3.6 V and the positive side went from 4.4 V to 6.6 V, exactly ×1.50 at the 150 % setting (both measured from the carrier level).
+
+The pictures below were taken in a separate test at a lower tone level (1 V/div, 200 µs/div). They show the same behaviour: same troughs, higher positive peaks.
 
 ![Asymmetric AM on the scope](docs/images/scope-am-asymmetry.png)
 
