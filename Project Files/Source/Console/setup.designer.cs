@@ -2501,10 +2501,13 @@
             this.chkCBlock_before_rx1 = new System.Windows.Forms.RadioButtonTS();
             this.chkCBlock = new System.Windows.Forms.CheckBoxTS();
             this.chkLevelFades = new System.Windows.Forms.CheckBoxTS();
+            this.chkIndepSBFilters = new System.Windows.Forms.CheckBoxTS(); // VA2CST - independent sideband filters
+            this.chkRX2IndepSBFilters = new System.Windows.Forms.CheckBoxTS(); // VA2CST - independent sideband filters
             this.grpAMSBSEL = new System.Windows.Forms.GroupBoxTS();
             this.radUSB = new System.Windows.Forms.RadioButtonTS();
             this.radLSB = new System.Windows.Forms.RadioButtonTS();
             this.radLSBUSB = new System.Windows.Forms.RadioButtonTS();
+            this.radStereo = new System.Windows.Forms.RadioButtonTS(); // VA2CST - SAM stereo
             this.grpRX2AMSAM = new System.Windows.Forms.GroupBoxTS();
             this.panelTS9 = new System.Windows.Forms.PanelTS();
             this.chkCBlock_after_rx2 = new System.Windows.Forms.RadioButtonTS();
@@ -2513,6 +2516,7 @@
             this.chkRX2LevelFades = new System.Windows.Forms.CheckBoxTS();
             this.grpRX2AMSBSEL = new System.Windows.Forms.GroupBoxTS();
             this.radRX2USB = new System.Windows.Forms.RadioButtonTS();
+            this.radRX2Stereo = new System.Windows.Forms.RadioButtonTS(); // VA2CST - SAM stereo
             this.radRX2LSB = new System.Windows.Forms.RadioButtonTS();
             this.radRX2LSBUSB = new System.Windows.Forms.RadioButtonTS();
             this.tpDSPFM = new System.Windows.Forms.TabPage();
@@ -40363,7 +40367,7 @@
             this.tpDSPAMSAM.Padding = new System.Windows.Forms.Padding(3);
             this.tpDSPAMSAM.Size = new System.Drawing.Size(724, 414);
             this.tpDSPAMSAM.TabIndex = 4;
-            this.tpDSPAMSAM.Text = "AM/SAM";
+            this.tpDSPAMSAM.Text = "AM/SAM/DSB"; // VA2CST - was "AM/SAM"
             // 
             // groupBoxTS28
             // 
@@ -40499,7 +40503,7 @@
             this.grpAMCarrierCtrl.Size = new System.Drawing.Size(201, 128);
             this.grpAMCarrierCtrl.TabIndex = 47;
             this.grpAMCarrierCtrl.TabStop = false;
-            this.grpAMCarrierCtrl.Text = "AM Carrier Control";
+            this.grpAMCarrierCtrl.Text = "AM Transmit Carrier Control"; // VA2CST - was "AM Carrier Control"
             // 
             // lblAMCarrierCtrlMode
             // 
@@ -40929,13 +40933,14 @@
             this.grpAMSAM.Controls.Add(this.pnlDCBlockPos_rx1);
             this.grpAMSAM.Controls.Add(this.chkCBlock);
             this.grpAMSAM.Controls.Add(this.chkLevelFades);
+            this.grpAMSAM.Controls.Add(this.chkIndepSBFilters); // VA2CST - independent sideband filters
             this.grpAMSAM.Controls.Add(this.grpAMSBSEL);
             this.grpAMSAM.Location = new System.Drawing.Point(8, 8);
             this.grpAMSAM.Name = "grpAMSAM";
             this.grpAMSAM.Size = new System.Drawing.Size(324, 121);
             this.grpAMSAM.TabIndex = 42;
             this.grpAMSAM.TabStop = false;
-            this.grpAMSAM.Text = "RX1 - AM / SAM Demodulation";
+            this.grpAMSAM.Text = "RX1 - AM / SAM / DSB Demodulation"; // VA2CST - was "RX1 - AM / SAM Demodulation"
             // 
             // pnlDCBlockPos_rx1
             // 
@@ -41004,18 +41009,34 @@
             this.toolTip1.SetToolTip(this.chkLevelFades, "Insert stable carrier to replace fading carrier");
             this.chkLevelFades.UseVisualStyleBackColor = true;
             this.chkLevelFades.CheckedChanged += new System.EventHandler(this.chkLevelFades_CheckedChanged);
+            // VA2CST - independent sideband filters - begin
+            // 
+            // chkIndepSBFilters
+            // 
+            this.chkIndepSBFilters.AutoSize = true;
+            this.chkIndepSBFilters.Image = null;
+            this.chkIndepSBFilters.Location = new System.Drawing.Point(130, 21);
+            this.chkIndepSBFilters.Name = "chkIndepSBFilters";
+            this.chkIndepSBFilters.Size = new System.Drawing.Size(180, 17);
+            this.chkIndepSBFilters.TabIndex = 10;
+            this.chkIndepSBFilters.Text = "Independent filters (SAM/DSB)";
+            this.toolTip1.SetToolTip(this.chkIndepSBFilters, "SAM and DSB: drag each filter edge on its own (no SHIFT needed); SHIFT + drag keeps the filter symmetric.\r\nUnchecked (Thetis default): SHIFT + drag detaches the edges in AM, SAM and DSB.\r\nNote: in AM (envelope detector) an asymmetric filter can add distortion; SAM is better for that.");
+            this.chkIndepSBFilters.UseVisualStyleBackColor = true;
+            this.chkIndepSBFilters.CheckedChanged += new System.EventHandler(this.chkIndepSBFilters_CheckedChanged);
+            // VA2CST - independent sideband filters - end
             // 
             // grpAMSBSEL
             // 
+            this.grpAMSBSEL.Controls.Add(this.radStereo); // VA2CST - SAM stereo
             this.grpAMSBSEL.Controls.Add(this.radUSB);
             this.grpAMSBSEL.Controls.Add(this.radLSB);
             this.grpAMSBSEL.Controls.Add(this.radLSBUSB);
             this.grpAMSBSEL.Location = new System.Drawing.Point(6, 70);
             this.grpAMSBSEL.Name = "grpAMSBSEL";
-            this.grpAMSBSEL.Size = new System.Drawing.Size(228, 40);
+            this.grpAMSBSEL.Size = new System.Drawing.Size(300, 40); // VA2CST - SAM stereo: was 228
             this.grpAMSBSEL.TabIndex = 0;
             this.grpAMSBSEL.TabStop = false;
-            this.grpAMSBSEL.Text = "Sideband Select (SAM ONLY)";
+            this.grpAMSBSEL.Text = "Sideband Select (SAM/DSB)"; // VA2CST - DSB/ISB: was "(SAM ONLY)"
             // 
             // radUSB
             // 
@@ -41028,6 +41049,21 @@
             this.radUSB.Text = "USB";
             this.radUSB.UseVisualStyleBackColor = true;
             this.radUSB.CheckedChanged += new System.EventHandler(this.radUSB_CheckedChanged);
+            // VA2CST - SAM stereo - begin
+            // 
+            // radStereo
+            // 
+            this.radStereo.AutoSize = true;
+            this.radStereo.Image = null;
+            this.radStereo.Location = new System.Drawing.Point(232, 17);
+            this.radStereo.Name = "radStereo";
+            this.radStereo.Size = new System.Drawing.Size(56, 17);
+            this.radStereo.TabIndex = 3;
+            this.radStereo.Text = "Stereo";
+            this.toolTip1.SetToolTip(this.radStereo, "Stereo: LSB in the left ear, USB in the right ear.\r\nSAM -> SAS (synchronous AM stereo, as on the KiwiSDR).\r\nDSB -> ISB (independent sideband: each sideband demodulated on its own, no carrier needed,\r\nso no wobble when the other station is a few Hz off frequency).\r\nIn DSB, LSB or USB alone also removes the wobble (one sideband only).\r\nWhile NR, NR2, NR3, NR4, ANF or SNB is on, audio is mono (normal SAM or DSB);\r\nstereo returns when they are turned off.");
+            this.radStereo.UseVisualStyleBackColor = true;
+            this.radStereo.CheckedChanged += new System.EventHandler(this.radStereo_CheckedChanged);
+            // VA2CST - SAM stereo - end
             // 
             // radLSB
             // 
@@ -41060,13 +41096,14 @@
             this.grpRX2AMSAM.Controls.Add(this.panelTS9);
             this.grpRX2AMSAM.Controls.Add(this.chkRX2CBlock);
             this.grpRX2AMSAM.Controls.Add(this.chkRX2LevelFades);
+            this.grpRX2AMSAM.Controls.Add(this.chkRX2IndepSBFilters); // VA2CST - independent sideband filters
             this.grpRX2AMSAM.Controls.Add(this.grpRX2AMSBSEL);
             this.grpRX2AMSAM.Location = new System.Drawing.Point(8, 135);
             this.grpRX2AMSAM.Name = "grpRX2AMSAM";
             this.grpRX2AMSAM.Size = new System.Drawing.Size(324, 121);
             this.grpRX2AMSAM.TabIndex = 41;
             this.grpRX2AMSAM.TabStop = false;
-            this.grpRX2AMSAM.Text = "RX2 - AM / SAM Demodulation";
+            this.grpRX2AMSAM.Text = "RX2 - AM / SAM / DSB Demodulation"; // VA2CST - was "RX2 - AM / SAM Demodulation"
             // 
             // panelTS9
             // 
@@ -41135,18 +41172,34 @@
             this.toolTip1.SetToolTip(this.chkRX2LevelFades, "Insert stable carrier to replace fading carrier");
             this.chkRX2LevelFades.UseVisualStyleBackColor = true;
             this.chkRX2LevelFades.CheckedChanged += new System.EventHandler(this.chkRX2LevelFades_CheckedChanged);
+            // VA2CST - independent sideband filters - begin
+            // 
+            // chkRX2IndepSBFilters
+            // 
+            this.chkRX2IndepSBFilters.AutoSize = true;
+            this.chkRX2IndepSBFilters.Image = null;
+            this.chkRX2IndepSBFilters.Location = new System.Drawing.Point(130, 21);
+            this.chkRX2IndepSBFilters.Name = "chkRX2IndepSBFilters";
+            this.chkRX2IndepSBFilters.Size = new System.Drawing.Size(180, 17);
+            this.chkRX2IndepSBFilters.TabIndex = 10;
+            this.chkRX2IndepSBFilters.Text = "Independent filters (SAM/DSB)";
+            this.toolTip1.SetToolTip(this.chkRX2IndepSBFilters, "SAM and DSB: drag each filter edge on its own (no SHIFT needed); SHIFT + drag keeps the filter symmetric.\r\nUnchecked (Thetis default): SHIFT + drag detaches the edges in AM, SAM and DSB.\r\nNote: in AM (envelope detector) an asymmetric filter can add distortion; SAM is better for that.");
+            this.chkRX2IndepSBFilters.UseVisualStyleBackColor = true;
+            this.chkRX2IndepSBFilters.CheckedChanged += new System.EventHandler(this.chkRX2IndepSBFilters_CheckedChanged);
+            // VA2CST - independent sideband filters - end
             // 
             // grpRX2AMSBSEL
             // 
+            this.grpRX2AMSBSEL.Controls.Add(this.radRX2Stereo); // VA2CST - SAM stereo
             this.grpRX2AMSBSEL.Controls.Add(this.radRX2USB);
             this.grpRX2AMSBSEL.Controls.Add(this.radRX2LSB);
             this.grpRX2AMSBSEL.Controls.Add(this.radRX2LSBUSB);
             this.grpRX2AMSBSEL.Location = new System.Drawing.Point(6, 70);
             this.grpRX2AMSBSEL.Name = "grpRX2AMSBSEL";
-            this.grpRX2AMSBSEL.Size = new System.Drawing.Size(228, 40);
+            this.grpRX2AMSBSEL.Size = new System.Drawing.Size(300, 40); // VA2CST - SAM stereo: was 228
             this.grpRX2AMSBSEL.TabIndex = 0;
             this.grpRX2AMSBSEL.TabStop = false;
-            this.grpRX2AMSBSEL.Text = "Sideband Select (SAM ONLY)";
+            this.grpRX2AMSBSEL.Text = "Sideband Select (SAM/DSB)"; // VA2CST - DSB/ISB: was "(SAM ONLY)"
             // 
             // radRX2USB
             // 
@@ -41159,6 +41212,21 @@
             this.radRX2USB.Text = "USB";
             this.radRX2USB.UseVisualStyleBackColor = true;
             this.radRX2USB.CheckedChanged += new System.EventHandler(this.radRX2USB_CheckedChanged);
+            // VA2CST - SAM stereo - begin
+            // 
+            // radRX2Stereo
+            // 
+            this.radRX2Stereo.AutoSize = true;
+            this.radRX2Stereo.Image = null;
+            this.radRX2Stereo.Location = new System.Drawing.Point(232, 17);
+            this.radRX2Stereo.Name = "radRX2Stereo";
+            this.radRX2Stereo.Size = new System.Drawing.Size(56, 17);
+            this.radRX2Stereo.TabIndex = 3;
+            this.radRX2Stereo.Text = "Stereo";
+            this.toolTip1.SetToolTip(this.radRX2Stereo, "Stereo: LSB in the left ear, USB in the right ear.\r\nSAM -> SAS (synchronous AM stereo, as on the KiwiSDR).\r\nDSB -> ISB (independent sideband: each sideband demodulated on its own, no carrier needed,\r\nso no wobble when the other station is a few Hz off frequency).\r\nIn DSB, LSB or USB alone also removes the wobble (one sideband only).\r\nWhile NR, NR2, NR3, NR4, ANF or SNB is on, audio is mono (normal SAM or DSB);\r\nstereo returns when they are turned off.");
+            this.radRX2Stereo.UseVisualStyleBackColor = true;
+            this.radRX2Stereo.CheckedChanged += new System.EventHandler(this.radRX2Stereo_CheckedChanged);
+            // VA2CST - SAM stereo - end
             // 
             // radRX2LSB
             // 
@@ -75031,6 +75099,8 @@
         private System.Windows.Forms.TabPage tpDSPAMSAM;
         private System.Windows.Forms.GroupBoxTS grpAMSAM;
         private System.Windows.Forms.CheckBoxTS chkLevelFades;
+        private System.Windows.Forms.CheckBoxTS chkIndepSBFilters; // VA2CST - independent sideband filters
+        private System.Windows.Forms.CheckBoxTS chkRX2IndepSBFilters; // VA2CST - independent sideband filters
         private System.Windows.Forms.GroupBoxTS grpAMSBSEL;
         private System.Windows.Forms.RadioButtonTS radUSB;
         private System.Windows.Forms.RadioButtonTS radLSB;
@@ -75039,6 +75109,8 @@
         private System.Windows.Forms.CheckBoxTS chkRX2LevelFades;
         private System.Windows.Forms.GroupBoxTS grpRX2AMSBSEL;
         private System.Windows.Forms.RadioButtonTS radRX2USB;
+        private System.Windows.Forms.RadioButtonTS radStereo; // VA2CST - SAM stereo
+        private System.Windows.Forms.RadioButtonTS radRX2Stereo; // VA2CST - SAM stereo
         private System.Windows.Forms.RadioButtonTS radRX2LSB;
         private System.Windows.Forms.RadioButtonTS radRX2LSBUSB;
         private System.Windows.Forms.PanelTS panelAutoPACalibrate;

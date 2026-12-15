@@ -1,6 +1,6 @@
 # Thetis AM — VA2CST edition
 
-A modified build of **OpenHPSDR Thetis** (MI0BOT fork, for the Hermes-Lite 2) with extra **AM transmit features**, an improved **TX monitor**, and **HL2 IO Board / ATU** improvements.
+A modified build of **OpenHPSDR Thetis** (MI0BOT fork, for the Hermes-Lite 2) with extra **AM transmit features**, **stereo AM / DSB receive (SAS, ISB)**, an improved **TX monitor**, and **HL2 IO Board / ATU** improvements.
 
 > Based on Thetis MI0BOT **2.10.3.15** (HL2, protocol 1).
 > Every change in the source is wrapped in `// VA2CST - ... - begin` / `// VA2CST - ... - end` comments, so it is easy to find, review, or remove.
@@ -11,13 +11,15 @@ A modified build of **OpenHPSDR Thetis** (MI0BOT fork, for the Hermes-Lite 2) wi
 
 ## Contents
 
+- [The AM/SAM/DSB setup page](#the-amsamdsb-setup-page)
 - [AM transmit features](#am-transmit-features)
-  - [AM Transmit Asymmetry](#1-am-transmit-asymmetry)
-  - [AM Carrier Control (AMC / DCC)](#2-am-carrier-control-amc--dcc)
+  - [AM Transmit Asymmetry](#am-transmit-asymmetry)
+  - [AM Transmit Carrier Control (AMC / DCC)](#am-transmit-carrier-control-amc--dcc)
+- [Receive: SAS, ISB and independent filters](#receive-sas-isb-and-independent-filters)
+  - [SAS — synchronous AM stereo](#sas--synchronous-am-stereo)
+  - [ISB — independent sideband (DSB without wobble)](#isb--independent-sideband-dsb-without-wobble)
+  - [Independent filters (SAM/DSB)](#independent-filters-samdsb)
 - [TX monitor improvements](#tx-monitor-improvements)
-  - [Mono monitor (I only)](#3-mono-monitor-i-only)
-  - [Pre-PureSignal monitor](#4-pre-puresignal-monitor)
-  - [Right-click on MON](#5-right-click-on-mon)
 - [HL2 IO Board / ATU](#hl2-io-board--atu)
 - [Roadmap](#roadmap)
 - [Installation](#installation)
@@ -27,13 +29,20 @@ A modified build of **OpenHPSDR Thetis** (MI0BOT fork, for the Hermes-Lite 2) wi
 
 ---
 
+## The AM/SAM/DSB setup page
+
+Most new options are in **Setup → DSP → AM/SAM/DSB** (the tab was called "AM/SAM" in stock Thetis). Right-click on the **AM**, **SAM** or **DSB** mode button opens this page directly.
+
+- **Receive** settings are in the **RX1** and **RX2 - AM / SAM / DSB Demodulation** groups (one set per receiver).
+- **Transmit** settings are in the three **AM Transmit …** groups.
+
+![AM/SAM/DSB setup page](docs/images/setup-dsp-am-sam.png)
+
+---
+
 ## AM transmit features
 
-All AM options are in **Setup → DSP → AM/SAM**.
-
-![AM/SAM setup page](docs/images/setup-dsp-am-sam.png)
-
-### 1. AM Transmit Asymmetry
+### AM Transmit Asymmetry
 
 Group **"AM Transmit Asymmetry"**
 
@@ -45,17 +54,17 @@ Lets the positive modulation peaks go above 100 % while the negative peaks stay 
 | Positive peak | 100 – 300 % | 150 % | Maximum positive modulation |
 | Negative limit | 50 – 100 % | 95 % | Maximum negative modulation |
 
-Verified on an oscilloscope: negative peaks unchanged, positive peaks exactly ×1.50 at the 150 % setting.
-
-> **Headroom:** keep the AM Carrier Level (Setup → Transmit → AM) at **100 %**, as in normal AM. The positive peaks are multiplied by *Positive peak* as long as the audio stays below about **65 % modulation**. Above that, a safety limit clips the top of the peaks at full scale (no splatter from going over). If you want positive peaks above 100 % modulation, lower the Carrier Level (for example about 64 % for 150 % positive with 100 % negative).
->
-> ⚠️ **PEP:** PEP = (1 + positive modulation)² × carrier power. At Carrier Level 100 % the safety limit keeps it at **4 × the carrier power** or less. Make sure your amplifier can handle it.
+Verified on an oscilloscope (direct on the dummy load, 1 kHz tone): negative side unchanged at 3.6 V, positive side from 4.4 V to 6.6 V, exactly ×1.50 at the 150 % setting.
 
 ![Asymmetric AM on the scope](docs/images/scope-am-asymmetry.png)
 
-### 2. AM Carrier Control (AMC / DCC)
+> **Headroom:** keep the AM Carrier Level (Setup → Transmit → AM) at **100 %**, as in normal AM. The positive peaks are multiplied by *Positive peak* as long as the audio stays below about **65 % modulation**. Above that, a safety limit clips the top of the peaks at full scale (no splatter from going over, but the peaks become flat). If you want positive peaks above 100 % modulation, lower the Carrier Level (for example about 64 % for 150 % positive with 100 % negative).
+>
+> ⚠️ **PEP:** PEP = (1 + positive modulation)² × carrier power. At Carrier Level 100 % the safety limit keeps it at **4 × the carrier power** or less. With an external amplifier, set the carrier to about **¼ of its linear PEP rating** or less: flat-topped peaks on the scope mean something in the chain is saturating.
 
-Group **"AM Carrier Control"**
+### AM Transmit Carrier Control (AMC / DCC)
+
+Group **"AM Transmit Carrier Control"**
 
 Changes the carrier level according to the audio level.
 
@@ -69,25 +78,72 @@ Changes the carrier level according to the audio level.
 | Attack | 1 – 100 ms | 5 ms |
 | Release | 20 – 2000 ms | 300 ms |
 
-Note: in DCC mode, the carrier only returns to full level at about 100 % audio. A sensitivity setting may be added later.
+AMC and DCC can be combined with the asymmetry. Note: in DCC mode, the carrier only returns to full level at about 100 % audio. A sensitivity setting may be added later.
+
+---
+
+## Receive: SAS, ISB and independent filters
+
+The **Sideband Select (SAM/DSB)** group of each receiver has a new **Stereo** choice. The same choice applies to SAM and DSB:
+
+| Sideband Select | SAM | DSB |
+|---|---|---|
+| LSB+USB | Normal SAM (stock) | Normal DSB (stock) |
+| LSB | Lower sideband only (stock) | **New:** lower sideband only, no wobble |
+| USB | Upper sideband only (stock) | **New:** upper sideband only, no wobble |
+| **Stereo** | **SAS:** LSB left, USB right | **ISB:** LSB left, USB right, no wobble |
+
+When Stereo is selected, the mode buttons show it: **SAM** becomes **SAS** and **DSB** becomes **ISB**. The mode itself is unchanged, so CAT, memories and filters work as before.
+
+### SAS — synchronous AM stereo
+
+SAM with the lower sideband in the left ear and the upper sideband in the right ear. The name comes from the KiwiSDR, which has the same mode.
+
+- Your ears do part of the work: when selective fading or interference hits one sideband, you still hear the other one clearly.
+- On an AM broadcast station, the programme sits in the centre (both sidebands carry it) and the noise is spread left and right.
+- The fade leveler works on each side.
+
+### ISB — independent sideband (DSB without wobble)
+
+Each sideband is demodulated on its own, like SSB: LSB in the left ear, USB in the right ear. No carrier is needed.
+
+**Why:** stock DSB keeps only the I channel, without phase recovery. If the other station is a few Hz off frequency, the phase between the two sidebands rotates, and they add up and cancel out in turn: the audio "wobbles". Separated, each sideband is demodulated like SSB, and a small offset only gives a slight change of pitch (a little higher on one side, a little lower on the other).
+
+- With an offset, the sound image turns slowly from one ear to the other (a binaural beat at 2 × the offset). This is a tuning aid: one turn per second is about 0.5 Hz off.
+- **LSB** or **USB** alone in DSB also removes the wobble (one sideband only, mono).
+- For a station **with a carrier**, SAS is better: its PLL locks on the carrier.
+
+*About the name:* ISB (Independent Sideband) is the term used on professional receivers (Racal, Watkins-Johnson) for "each sideband to its own output". Strictly speaking, ISB is a transmission with two different programmes on the two sidebands; on the receive side, "ISB mode" means demodulating the two sidebands separately.
+
+### Noise reduction in stereo
+
+NR, NR2, NR3, NR4, ANF and SNB process only one audio channel. While any of them is on, SAS and ISB automatically switch to **mono** (normal SAM, or LSB+USB), so the noise reduction still gets both sidebands. Stereo comes back as soon as they are turned off. The noise blankers (NB, NB2) work before the demodulator and stay in stereo.
+
+### Independent filters (SAM/DSB)
+
+Checkbox **"Independent filters (SAM/DSB)"**, one per receiver (default: off).
+
+Stock Thetis already lets you move the two filter edges separately in AM, SAM and DSB, but only with **SHIFT + drag** on the panadapter. With this option checked, in **SAM and DSB** each edge moves on its own **without SHIFT**, and SHIFT + drag keeps the filter symmetric. Other modes are not changed.
+
+Useful to cut an interfering station on one side only, or to make one sideband narrower than the other in SAS / ISB.
+
+> Note: in **AM** (envelope detector), an asymmetric filter can add distortion. Use SAM for that.
 
 ---
 
 ## TX monitor improvements
 
-Both options are in **Setup → Transmit → Monitor**.
+Both options are in **Setup → Transmit → Monitor**. Right-clicking the **MON** button on the main window opens this page.
 
 ![Monitor group](docs/images/setup-transmit-monitor.png)
 
-### 3. Mono monitor (I only)
+### Mono monitor (I only)
 
 Checkbox **"Mono (I only)"** (default: on)
 
-The TX monitor plays the I channel in both ears, in every mode. Before, the monitor was I in one ear and Q in the other, which sounds strange in headphones.
+The TX monitor plays the I channel in both ears, in every mode. Before, the monitor was I in one ear and Q in the other, which sounds strange in headphones. Only the monitor buffer is changed; the TX signal is not touched.
 
-Only the monitor buffer is changed (`cmaster.c`); the TX signal is not touched.
-
-### 4. Pre-PureSignal monitor
+### Pre-PureSignal monitor
 
 Checkbox **"Pre-PS"** (default: on)
 
@@ -95,18 +151,6 @@ With PureSignal active, the normal monitor plays the **predistorted** signal, wh
 
 - Same latency and same TX→RX ramp as the original monitor, so no added click.
 - Off in CW (CW sidetone is unchanged).
-
-Technical summary (for developers):
-
-- `wdsp/TXA.c` — `premon_capture()` takes a copy just before `xiqc` and resamples it to the output rate.
-- `wdsp/main.c` — `premon_to_r2()` writes the copy into a shadow of the output ring `r2`, at the same index as the real output.
-- `wdsp/iobuffs.c` — `fexchange0` reads it back at the same `r2_outidx`, with the same downslew gains (read-only copy of the state machine).
-- `ChannelMaster/cmaster.c` — fills the monitor buffer from this copy when enabled.
-- New exports: `SetTXAPreIQCMonitorRun`, `GetTXAPreIQCMonitor`, `SetMonitorPrePS`, `SetMonitorMono`.
-
-### 5. Right-click on MON
-
-Right-clicking the **MON** button on the main window opens **Setup → Transmit** directly.
 
 ---
 
@@ -126,7 +170,7 @@ These changes are also included in this build.
   | `ZZTT;` | Read: `1` while tuning, `0` otherwise |
   | `ZZTY1;` | Tuner reset/bypass (same as SHIFT+TUN) |
 
-- **MIDI commands:** *HL2AutoTune* and *HL2TunerResetBypass*.
+- **MIDI commands:** *HL2 Auto Tune* and *HL2 Tuner Reset/Bypass* (buttons, in the Midi2Cat command list).
 
 Companion IO Board firmware for the LDG AT-1000 Pro II:
 [Aleziss/HL2IOBoard-LDG-AT1000-ProII](https://github.com/Aleziss/HL2IOBoard-LDG-AT1000-ProII)
@@ -136,29 +180,35 @@ Companion IO Board firmware for the LDG AT-1000 Pro II:
 ## Roadmap
 
 - [x] AM Transmit Asymmetry
-- [x] AM Carrier Control (AMC / DCC)
+- [x] AM Transmit Carrier Control (AMC / DCC)
 - [x] Mono monitor
 - [x] Pre-PureSignal monitor
-- [ ] **SAM receive:** independent LSB / USB filter widths, and optional stereo output (LSB = left, USB = right) to help with selective fading
+- [x] SAS (synchronous AM stereo)
+- [x] ISB / single-sideband DSB receive (no wobble)
+- [x] Independent sideband filters in SAM and DSB
+- [ ] Noise reduction on both channels in SAS / ISB
+- [ ] Coherent DSB (Costas loop): mono DSB without wobble and without the binaural rotation
 - [ ] DCC sensitivity setting
 
 ---
 
 ## Installation
 
-This build replaces **three files** in an existing installation of Thetis MI0BOT **2.10.3.15**. There is no installer.
+This build replaces **five files** in an existing installation of Thetis MI0BOT **2.10.3.15**. There is no installer.
 
 1. Close Thetis and back up your Thetis database.
-2. In your Thetis program folder, rename the three original files:
+2. In your Thetis program folder, rename the five original files:
    - `Thetis.exe` → `Thetis.exe.org`
    - `wdsp.dll` → `wdsp.dll.org`
    - `ChannelMaster.dll` → `ChannelMaster.dll.org`
-3. Copy the three files from the [Releases](../../releases) zip into the same folder.
+   - `Midi2Cat.dll` → `Midi2Cat.dll.org`
+   - `CATStructs.xml` → `CATStructs.xml.org`
+3. Copy the five files from the [Releases](../../releases) zip into the same folder.
 4. Start Thetis. The new options are off by default (except the two monitor options).
 
-⚠️ **The three files must be replaced together.** Replacing only `Thetis.exe` will not work: the new options call functions that only exist in the new DLLs.
+⚠️ **Replace the files together.** Replacing only `Thetis.exe` will not work: the new options call functions that only exist in the new `wdsp.dll` and `ChannelMaster.dll`. `Midi2Cat.dll` and `CATStructs.xml` add the MIDI and CAT tuner commands.
 
-To go back to the original version, delete the three new files and remove `.org` from the originals.
+To go back to the original version, delete the new files and remove `.org` from the originals.
 
 <!-- VA2CST: confirm whether the database can be shared with the stock version -->
 
@@ -180,6 +230,7 @@ To see all changes, search the source for `VA2CST`.
 - **Checking PureSignal after changes:** "Correcting" status, feedback about 146, AmpView unchanged.
 - **Monitor latency:** can be reduced in Setup → DSP → Options (Low Latency filter type, filter size, TX buffer size) and in the ASIO buffer settings.
 - A low "thump" can be heard in the monitor at RX/TX transitions in AM. This also exists in stock Thetis (the carrier is DC in the I channel).
+- **Reading the RF envelope on a scope:** an AM signal looks like a mirror image above and below the centre line; look at the top half only. Flat tops mean saturation somewhere in the chain. An envelope that changes shape with the trigger level is a sampling effect of the scope (use Peak Detect if available).
 
 ---
 
@@ -189,7 +240,7 @@ To see all changes, search the source for `VA2CST`.
 - **HL2 fork** — Reid Campbell MI0BOT
 - **WDSP** — Warren Pratt NR0V
 - Original **PowerSDR** — FlexRadio Systems
-- AM and monitor changes — **Claude Perreault, VA2CST / VA2HZ**
+- AM, receive and monitor changes — **Claude Perreault, VA2CST / VA2HZ**
 
 This project is distributed under the same license as Thetis (GNU GPL). See [LICENSE](LICENSE).
 

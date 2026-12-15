@@ -16,10 +16,11 @@ This document explains **why** the code was changed the way it was. To see **wha
 4. [AM modulator: asymmetry and carrier control](#4-am-modulator-asymmetry-and-carrier-control)
 5. [Monitor: mono](#5-monitor-mono)
 6. [Monitor: pre-PureSignal tap](#6-monitor-pre-puresignal-tap)
-7. [UI and settings plumbing](#7-ui-and-settings-plumbing)
-8. [New exported functions](#8-new-exported-functions)
-9. [Test procedure](#9-test-procedure)
-10. [Known behaviours and limits](#10-known-behaviours-and-limits)
+7. [Receive: SAS, ISB and independent filters](#7-receive-sas-isb-and-independent-filters)
+8. [UI and settings plumbing](#8-ui-and-settings-plumbing)
+9. [New exported functions](#9-new-exported-functions)
+10. [Test procedure](#10-test-procedure)
+11. [Known behaviours and limits](#11-known-behaviours-and-limits)
 
 ---
 
@@ -28,7 +29,7 @@ This document explains **why** the code was changed the way it was. To see **wha
 | File | From → to | Content |
 |---|---|---|
 | `patches/1-hl2-io-board.patch` | stock 2.10.3.15 → IO Board version | ATU timeout, SHIFT+TUN bypass, hardware TUNE button, CAT and MIDI commands |
-| `patches/2-am-and-monitor.patch` | IO Board version → AM version | AM asymmetry, AMC/DCC, mono monitor, pre-PS monitor, MON right-click |
+| `patches/2-am-monitor-and-receive.patch` | IO Board version → AM version | AM asymmetry, AMC/DCC, mono monitor, pre-PS monitor, MON right-click, SAS, ISB, independent sideband filters |
 | `patches/all-changes-vs-2.10.3.15.patch` | stock 2.10.3.15 → AM version | Both of the above together |
 
 Apply on a clean 2.10.3.15 tree (from the folder that contains `Project Files`):
@@ -46,11 +47,13 @@ git apply patches/all-changes-vs-2.10.3.15.patch
 
 | Binary | Source files changed |
 |---|---|
-| `Thetis.exe` | `Console/console.cs`, `console.Designer.cs`, `setup.cs`, `setup.designer.cs`, `radio.cs`, `dsp.cs`, `cmaster.cs`, `Midi2CatCommands.cs`, `CAT/CATCommands.cs`, `CAT/CATParser.cs`, `CAT/CATStructs.xml` |
-| `wdsp.dll` | `wdsp/ammod.c`, `ammod.h`, `TXA.c`, `main.c`, `iobuffs.c` |
+| `Thetis.exe` | `Console/console.cs`, `console.Designer.cs`, `setup.cs`, `setup.designer.cs`, `radio.cs`, `dsp.cs`, `cmaster.cs`, `Midi2CatCommands.cs`, `CAT/CATCommands.cs`, `CAT/CATParser.cs` |
+| `CATStructs.xml` | `Console/CAT/CATStructs.xml` (copied next to `Thetis.exe` by the build; defines `ZZTT` / `ZZTY`) |
+| `Midi2Cat.dll` | `Midi2Cat/Midi2Cat.Data/CatCmdDb.cs` (MIDI command list: *HL2 Auto Tune*, *HL2 Tuner Reset/Bypass*) |
+| `wdsp.dll` | `wdsp/ammod.c`, `ammod.h`, `TXA.c`, `main.c`, `iobuffs.c`, `amd.c`, `amd.h`, `RXA.c`, `patchpanel.c`, `patchpanel.h` |
 | `ChannelMaster.dll` | `ChannelMaster/cmaster.c`, `cmaster.h`, `sidetone.h` |
 
-The three binaries must be replaced **together**. The new `Thetis.exe` imports functions that do not exist in the stock DLLs, so a mixed set will fail when the setting is applied.
+The binaries must be replaced **together**. The new `Thetis.exe` imports functions that do not exist in the stock DLLs, so a mixed set will fail when the setting is applied.
 
 ---
 
@@ -81,7 +84,7 @@ The KEY line (In2, bit `0x04` of `REG_INPUT_PINS`) is polled on each idle I²C c
 | `ZZTT;` | Returns `1` while an auto tune is in progress |
 | `ZZTY1;` | Tuner reset/bypass (same as SHIFT+TUN); read always returns `0` |
 
-MIDI: `HL2AutoTune` and `HL2TunerResetBypass` in `Midi2CatCommands.cs` (any press triggers, release is ignored).
+MIDI: `HL2AutoTune` and `HL2TunerResetBypass` in `Midi2CatCommands.cs` (any press triggers, release is ignored), declared as button commands 802 and 803 in `Midi2Cat/Midi2Cat.Data/CatCmdDb.cs` so they appear in the Midi2Cat command list.
 
 All remote requests go through `HL2TunerRequest(bool bypass)`, which:
 
@@ -200,7 +203,76 @@ Result: same latency, same ramp, same zeros as `out[0]`, so no added click.
 
 ---
 
-## 7. UI and settings plumbing
+## 7. Receive: SAS, ISB and independent filters
+
+Files: `wdsp/amd.c`, `amd.h`, `RXA.c`, `patchpanel.c`, `patchpanel.h`; `Console/console.cs`, `setup.cs`, `setup.designer.cs`, `radio.cs`, `dsp.cs`.
+
+### Design choices
+
+- **No new mode.** SAM stays SAM and DSB stays DSB, so CAT, memories, band stacks and filter presets are untouched. Stereo is a 4th choice in the existing **Sideband Select** group, which now applies to SAM and DSB.
+- **Per receiver.** RX1 and RX2 have their own Stereo choice and Independent filters checkbox.
+- **Stock path untouched.** With Sideband Select on LSB+USB, SAM and DSB run exactly the stock code. In DSB the demodulator is not even running in that case.
+
+### Sideband separation in `amd.c`
+
+The stock SAM demodulator (mode 1) already computes the two sidebands separately (the `ai_ps`, `bi_ps`, `aq_ps`, `bq_ps` terms), but only when `sbmode != 0`, to output LSB or USB alone. The change:
+
+- The separation also runs when `stereo` is set.
+- In stereo, `LSB → I` (left) and `USB → Q` (right) are written to the output buffer, instead of the same mono value on both channels:
+
+  ```
+  audioL = (ai_ps - bi_ps) + (aq_ps + bq_ps)   // LSB
+  audioR = (ai_ps + bi_ps) - (aq_ps - bq_ps)   // USB
+  ```
+
+- The fade leveler runs on each side, with a second DC tracker `dc2` for the right channel and the common carrier reference.
+- `sbmode` is set to 0 by the UI in stereo, so the PLL and the rest of the SAM work exactly as in normal SAM.
+
+**DSB (mode 2, new):** the same separation, with a fixed oscillator (`vco = 1, 0`), no PLL and no fade leveler (there is no carrier). The demodulator runs in DSB only when Sideband Select is LSB, USB or Stereo (`RXAAMDDSBRun`). With LSB+USB, DSB is the stock path (I channel, no demodulator).
+
+`RXAAMDDSBCheck` (called before the change, without `csDSP`) and `RXAAMDDSBSet` (after, with `csDSP`) start or stop the demodulator and update the `bp1` gain, in the same way as the stock `SetRXAAMDRun`.
+
+### Why ISB has no wobble
+
+Stock DSB keeps only the I channel, without phase recovery. With an offset of a few Hz, the phase between the two sidebands rotates; they add up and cancel out in turn ("wobble"). Each sideband demodulated on its own behaves like SSB: the offset only shifts the pitch slightly (up on one side, down on the other). Heard in stereo, this becomes a slow rotation of the image between the ears (binaural beat at 2 × offset), useful as a tuning aid.
+
+### Keeping the stereo: `patchpanel.c` and `RXA.c`
+
+- The RXA patch panel copies I into Q (`copy == 1`) to make the audio mono when binaural (BIN) is off. That copy would collapse LSB/USB back to mono, so `xpanel` skips it when `panel->amd_stereo` is set. With BIN on, nothing changes.
+- `panel->amd_stereo` is recalculated **every block** in `xrxa`, just before `xpanel`: `amd running && mode >= 1 (SAM or DSB) && stereo && !nr_mono`. It is also updated by `RXAAMDStereoUpdatePanel()` when the mode, run state or stereo flag changes.
+- `RXASetPassband`: `bp1` filters the **demodulated audio**. In AM/SAM it must stay symmetric, otherwise an asymmetric passband would distort the audio and mix left and right. So when the AM demodulator runs, `bp1` is set to `±max(|f_low|, |f_high|)`. The actual sideband selection (asymmetric edges) is done before the demodulator by `nbp0`, which keeps the real edges. Stock Thetis always sends symmetric edges in AM/SAM, so this changes nothing there.
+
+### Noise reduction → mono
+
+NR, NR2, NR3, NR4, ANF and SNB process a single channel and left the right channel empty. In `xrxa`, before `xamd`, `amd->nr_mono` is set if any of them is running. In that case `amd.c` outputs normal SAM (LSB+USB, mono), so the noise reducer gets both sidebands, and the panel stays mono. Checked every block: stereo returns as soon as they are turned off. The noise blankers act before the demodulator and are not affected.
+
+Earlier attempts, abandoned: copying the left channel to the right (gave LSB only), and a 40 dB level test.
+
+### Indicator and the button-text trap
+
+`console.SetSAMStereoIndicator(rx, stereo)` changes the text of the mode buttons: **SAM → SAS** and **DSB → ISB**. Only the text changes; the mode is still SAM or DSB.
+
+⚠️ **Trap:** Thetis picks the mode from the **text** of the mode button, in `radModeButton_CheckedChanged` and `radRX2ModeButton_CheckedChanged`. Without `case "SAS":` next to `case "SAM":` and `case "ISB":` next to `case "DSB":` in both switches, clicking the SAS or ISB button does nothing. Anyone renaming a mode button must update these switches.
+
+### Independent filters
+
+Stock Thetis already detaches the two filter edges with SHIFT + drag in two-sideband modes:
+
+```
+bMirrorSidebands = CurrentDSPhasTwoSidebands(rx) && !Common.ShiftKeyDown;
+```
+
+This line appears 4 times in the panadapter mouse handling of `console.cs`. It becomes:
+
+```
+bMirrorSidebands = CurrentDSPhasTwoSidebands(rx) && (Common.ShiftKeyDown == IndependentSidebandFiltersActive(rx));
+```
+
+`IndependentSidebandFiltersActive(rx)` is true only when the receiver's checkbox is on **and** the mode is SAM or DSB. So with the option off, or in any other mode (AM included), the behaviour is exactly stock. With it on, in SAM/DSB the edges are independent by default and SHIFT mirrors them.
+
+---
+
+## 8. UI and settings plumbing
 
 The new settings follow the usual Thetis pattern:
 
@@ -210,16 +282,23 @@ The monitor checkboxes call `cmaster.SetMonitorMono` / `SetMonitorPrePS` directl
 
 | UI | Location | Default |
 |---|---|---|
-| AM Transmit Asymmetry (Enable, Positive peak %, Negative limit %) | Setup → DSP → AM/SAM | off, 150 %, 95 % |
-| AM Carrier Control (Mode, Depth dB, Attack ms, Release ms) | Setup → DSP → AM/SAM | Off, 3, 5, 300 |
+| AM Transmit Asymmetry (Enable, Positive peak %, Negative limit %) | Setup → DSP → AM/SAM/DSB | off, 150 %, 95 % |
+| AM Transmit Carrier Control (Mode, Depth dB, Attack ms, Release ms) | Setup → DSP → AM/SAM/DSB | Off, 3, 5, 300 |
+| Sideband Select (SAM/DSB): new **Stereo** choice (`radStereo`, `radRX2Stereo`) | Setup → DSP → AM/SAM/DSB, RX1 and RX2 groups | LSB+USB |
+| Independent filters (SAM/DSB) (`chkIndepSBFilters`, `chkRX2IndepSBFilters`) | Same groups | off |
 | Mono (I only), Pre-PS | Setup → Transmit → Monitor | both checked |
 | Right-click on MON | Main window | opens Setup → Transmit |
+| Right-click on DSB (RX1), AM / SAM / DSB (RX2) | Main window | opens Setup → DSP → AM/SAM/DSB (AM and SAM on RX1 already did in stock) |
+
+Renamed texts: the tab "AM/SAM" → "AM/SAM/DSB"; the groups "RX1/RX2 - AM / SAM Demodulation" → "… AM / SAM / DSB Demodulation"; "Sideband Select (SAM ONLY)" → "Sideband Select (SAM/DSB)". "AM Transmit Carrier Control" follows the other two "AM Transmit …" groups.
+
+The Stereo radio buttons set `RXAMDSBMode = 0` (both sidebands) and `RXAMDStereo = 1` on both sub-receivers of that receiver; any other choice sets `RXAMDStereo = 0`. `RXAMDStereo` in `radio.cs` follows the same `_dsp` shadow / copy / restore pattern as `RXAMDSBMode`.
 
 The percentages are converted to ratios in `setup.cs` (150 % → 1.5). The settings are disabled (greyed out) when their feature is off.
 
 ---
 
-## 8. New exported functions
+## 9. New exported functions
 
 ### wdsp.dll
 
@@ -234,8 +313,9 @@ The percentages are converted to ratios in `setup.cs` (150 % → 1.5). The setti
 | `SetTXAAMCarrierCtrlRelease` | `int channel, double ms` |
 | `SetTXAPreIQCMonitorRun` | `int channel, int run` |
 | `GetTXAPreIQCMonitor` | `int channel, int nsamples, double* out` → returns `nsamples` or 0 |
+| `SetRXAAMDStereo` | `int channel, int stereo` (0 off, 1 = LSB left / USB right, in SAM and DSB) |
 
-Internal (not exported): `premon_to_r2`, `premon_gainbuf`, `premon_from_r2`.
+Internal (not exported): `premon_to_r2`, `premon_gainbuf`, `premon_from_r2`, `RXAAMDStereoUpdatePanel`, `RXAAMDDSBRun`, `RXAAMDDSBCheck`, `RXAAMDDSBSet`.
 
 ### ChannelMaster.dll
 
@@ -246,7 +326,7 @@ Internal (not exported): `premon_to_r2`, `premon_gainbuf`, `premon_from_r2`.
 
 ---
 
-## 9. Test procedure
+## 10. Test procedure
 
 After any change in this area:
 
@@ -255,17 +335,24 @@ After any change in this area:
 3. **Asymmetry:** at 150 %, positive peaks ×1.50 and negative peaks unchanged.
 4. **Monitor Pre-PS:** with PS correcting, the monitor is clean, mono, with no click at TX→RX in AM.
 5. **CW:** the sidetone is unchanged.
-6. **IO Board:** CTRL+TUN, SHIFT+TUN, the hardware button, `ZZTT1;` / `ZZTT;` / `ZZTY1;`.
+6. **IO Board:** CTRL+TUN, SHIFT+TUN, the hardware button, `ZZTT1;` / `ZZTT;` / `ZZTY1;`, the two MIDI commands.
+7. **Receive, stock behaviour:** Sideband Select on LSB+USB and Independent filters off → AM, SAM and DSB sound and behave exactly as stock (DSB still wobbles on an off-frequency station: that is the stock behaviour).
+8. **SAS:** the SAM button reads SAS, the PLL locks, LSB left and USB right; turning on NR / ANF / SNB gives mono, turning it off brings stereo back.
+9. **ISB:** the DSB button reads ISB, no wobble; LSB / USB alone in DSB also without wobble; audio level similar to stock DSB.
+10. **Mode buttons:** clicking the SAS / ISB buttons really changes the mode (see the button-text trap in section 7).
+11. **Independent filters:** in SAM / DSB the edges move separately without SHIFT, SHIFT keeps the filter symmetric; other modes unchanged.
 
 Tip for PureSignal in AM: calibrate in 2TONE at the same power, then switch to AM (or use *Relax Tolerance*).
 
 ---
 
-## 10. Known behaviours and limits
+## 11. Known behaviours and limits
 
 - **DCC:** the carrier only returns to full level at about 100 % audio. A sensitivity setting could be added.
 - **Carrier control without asymmetry:** with AMC/DCC on and asymmetry off, the negative limit (`neg_limit`, 95 % by default) still applies. This is intentional: it protects against pinch-off when the carrier is reduced.
 - **Low "thump" at RX/TX in AM monitor:** also present in stock Thetis (the carrier is DC in the I channel). A ~20–30 Hz high-pass on `out[2]` would remove it, but it has not been added.
 - **Protocol 2:** the tap is taken before `xcfir` as well (CFIR is used in protocol 2 only), so the monitor does not include the CFIR compensation. Only protocol 1 (HL2) has been tested.
+- **SAS / ISB with noise reduction:** NR, NR2, NR3, NR4, ANF and SNB are single-channel, so the output falls back to mono while any of them is on. Running them on both channels would be possible but heavy (two instances, twice the CPU).
+- **ISB rotation:** with a frequency offset the image rotates between the ears (binaural beat at 2 × offset). Removing it needs a coherent DSB demodulator (Costas loop), a possible future option in the same `amd.c` mode.
 - **AM asymmetry headroom:** the envelope is clamped at full scale (1.0). The internal carrier level is `c = 0.5 × sqrt(AM Carrier Level / 100)`, so `c = 0.5` at the recommended setting (100 %). With `pos_peak = 1.5`, the positive side is scaled cleanly as long as the audio stays below about 67 % modulation (`0.5 + 0.5 × x × 1.5 ≤ 1`). Above that, the clamp clips the top of the positive peaks (positive modulation is then at most 100 %). Positive modulation above 100 % needs a lower carrier: `c ≤ 1 / (1 + P)`, for example `c = 0.4` (Carrier Level 64 %) for 150 % positive with 100 % negative.
 - **AM asymmetry and PEP:** PEP / carrier power = `(1 + m+)²`, where `m+` is the actual positive modulation. Because of the clamp it can never exceed `(1 / c)²`: 4 × at Carrier Level 100 %, 6.25 × at 64 %.

@@ -152,6 +152,11 @@ namespace Thetis
         [DllImport("wdsp.dll", EntryPoint = "SetRXAAMDSBMode", CallingConvention = CallingConvention.Cdecl)]
         public static extern void SetRXAAMDSBMode(int channel, int sbmode);
 
+        // VA2CST - SAM stereo - begin
+        [DllImport("wdsp.dll", EntryPoint = "SetRXAAMDStereo", CallingConvention = CallingConvention.Cdecl)]
+        public static extern void SetRXAAMDStereo(int channel, int stereo);
+        // VA2CST - SAM stereo - end
+
         [DllImport("wdsp.dll", EntryPoint = "SetRXAAMDFadeLevel", CallingConvention = CallingConvention.Cdecl)]
         public static extern void SetRXAAMDFadeLevel(int channel, int fadelevel);
 

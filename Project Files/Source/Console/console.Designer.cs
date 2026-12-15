@@ -2248,6 +2248,7 @@
             this.radRX2ModeAM.Name = "radRX2ModeAM";
             this.toolTip1.SetToolTip(this.radRX2ModeAM, resources.GetString("radRX2ModeAM.ToolTip"));
             this.radRX2ModeAM.CheckedChanged += new System.EventHandler(this.radRX2ModeButton_CheckedChanged);
+            this.radRX2ModeAM.MouseDown += new System.Windows.Forms.MouseEventHandler(this.radRX2ModeAMSAMDSB_MouseDown); // VA2CST - right-click -> Setup AM/SAM/DSB
             // 
             // radRX2ModeLSB
             // 
@@ -2266,6 +2267,7 @@
             this.radRX2ModeSAM.Name = "radRX2ModeSAM";
             this.toolTip1.SetToolTip(this.radRX2ModeSAM, resources.GetString("radRX2ModeSAM.ToolTip"));
             this.radRX2ModeSAM.CheckedChanged += new System.EventHandler(this.radRX2ModeButton_CheckedChanged);
+            this.radRX2ModeSAM.MouseDown += new System.Windows.Forms.MouseEventHandler(this.radRX2ModeAMSAMDSB_MouseDown); // VA2CST - right-click -> Setup AM/SAM/DSB
             // 
             // radRX2ModeCWL
             // 
@@ -2284,6 +2286,7 @@
             this.radRX2ModeDSB.Name = "radRX2ModeDSB";
             this.toolTip1.SetToolTip(this.radRX2ModeDSB, resources.GetString("radRX2ModeDSB.ToolTip"));
             this.radRX2ModeDSB.CheckedChanged += new System.EventHandler(this.radRX2ModeButton_CheckedChanged);
+            this.radRX2ModeDSB.MouseDown += new System.Windows.Forms.MouseEventHandler(this.radRX2ModeAMSAMDSB_MouseDown); // VA2CST - right-click -> Setup AM/SAM/DSB
             // 
             // radRX2ModeUSB
             // 
@@ -2769,6 +2772,7 @@
             this.radModeDSB.Name = "radModeDSB";
             this.toolTip1.SetToolTip(this.radModeDSB, resources.GetString("radModeDSB.ToolTip"));
             this.radModeDSB.CheckedChanged += new System.EventHandler(this.radModeButton_CheckedChanged);
+            this.radModeDSB.MouseDown += new System.Windows.Forms.MouseEventHandler(this.radModeDSB_MouseDown); // VA2CST - right-click -> Setup AM/SAM/DSB
             // 
             // radModeUSB
             // 

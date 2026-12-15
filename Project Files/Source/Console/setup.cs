@@ -2516,12 +2516,16 @@ namespace Thetis
             // AM/SAM Tab
             chkLevelFades_CheckedChanged(this, e);
             chkRX2LevelFades_CheckedChanged(this, e);
+            chkIndepSBFilters_CheckedChanged(this, e); // VA2CST - independent sideband filters
+            chkRX2IndepSBFilters_CheckedChanged(this, e); // VA2CST - independent sideband filters
             radLSBUSB_CheckedChanged(this, e);
             radLSB_CheckedChanged(this, e);
             radUSB_CheckedChanged(this, e);
             radRX2LSBUSB_CheckedChanged(this, e);
             radRX2LSB_CheckedChanged(this, e);
             radRX2USB_CheckedChanged(this, e);
+            radStereo_CheckedChanged(this, e); // VA2CST - SAM stereo
+            radRX2Stereo_CheckedChanged(this, e); // VA2CST - SAM stereo
             chkCBlock_CheckedChanged(this, e);
             chkRX2CBlock_CheckedChanged(this, e);
             radTXDSB_CheckedChanged(this, e);
@@ -16042,6 +16046,20 @@ namespace Thetis
             console.ApolloTunerEnabled = chkApolloTuner.Checked;
         }
 
+        // VA2CST - independent sideband filters - begin
+        private void chkIndepSBFilters_CheckedChanged(object sender, EventArgs e)
+        {
+            if (initializing) return;
+            console.RX1IndependentSidebandFilters = chkIndepSBFilters.Checked;
+        }
+
+        private void chkRX2IndepSBFilters_CheckedChanged(object sender, EventArgs e)
+        {
+            if (initializing) return;
+            console.RX2IndependentSidebandFilters = chkRX2IndepSBFilters.Checked;
+        }
+        // VA2CST - independent sideband filters - end
+
         private void chkLevelFades_CheckedChanged(object sender, EventArgs e)
         {
             if (initializing) return;
@@ -16131,6 +16149,38 @@ namespace Thetis
                 console.radio.GetDSPRX(1, 1).RXAMDSBMode = 2;
             }
         }
+
+        // VA2CST - SAM stereo - begin
+        // "Stereo" = both sidebands (sbmode 0) with LSB on the left and USB on the right.
+        // CheckedChanged also fires when another choice is selected, which turns stereo off.
+        private void radStereo_CheckedChanged(object sender, EventArgs e)
+        {
+            if (initializing) return;
+            int stereo = radStereo.Checked ? 1 : 0;
+            if (radStereo.Checked)
+            {
+                console.radio.GetDSPRX(0, 0).RXAMDSBMode = 0;
+                console.radio.GetDSPRX(0, 1).RXAMDSBMode = 0;
+            }
+            console.radio.GetDSPRX(0, 0).RXAMDStereo = stereo;
+            console.radio.GetDSPRX(0, 1).RXAMDStereo = stereo;
+            console.SetSAMStereoIndicator(1, radStereo.Checked);
+        }
+
+        private void radRX2Stereo_CheckedChanged(object sender, EventArgs e)
+        {
+            if (initializing) return;
+            int stereo = radRX2Stereo.Checked ? 1 : 0;
+            if (radRX2Stereo.Checked)
+            {
+                console.radio.GetDSPRX(1, 0).RXAMDSBMode = 0;
+                console.radio.GetDSPRX(1, 1).RXAMDSBMode = 0;
+            }
+            console.radio.GetDSPRX(1, 0).RXAMDStereo = stereo;
+            console.radio.GetDSPRX(1, 1).RXAMDStereo = stereo;
+            console.SetSAMStereoIndicator(2, radRX2Stereo.Checked);
+        }
+        // VA2CST - SAM stereo - end
         private string _sAutoCailbratePAOldSelectedProfile = "";
         private void chkAutoPACalibrate_CheckedChanged(object sender, EventArgs e)
         {

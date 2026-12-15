@@ -297,3 +297,19 @@ index a7eb753..03cf0a0 100644
                              }
                              break;
  
+diff --git a/Project Files/Source/Midi2Cat/Midi2Cat.Data/CatCmdDb.cs b/Project Files/Source/Midi2Cat/Midi2Cat.Data/CatCmdDb.cs
+index 39d1c62..3532651 100644
+--- a/Project Files/Source/Midi2Cat/Midi2Cat.Data/CatCmdDb.cs	
++++ b/Project Files/Source/Midi2Cat/Midi2Cat.Data/CatCmdDb.cs	
+@@ -538,6 +538,10 @@ namespace Midi2Cat.Data
+         [CatCommandAttribute("CWX Key ", ControlType.Button)]  //MI0BOT: Added ability to key via MIDI
+         CWXKey = 800,
+         [CatCommandAttribute("CWX PTT ", ControlType.Button)]  //MI0BOT: Added ability to PTT via MIDI
+-        CWXPTT = 801
++        CWXPTT = 801,
++        [CatCommandAttribute("HL2 Auto Tune", ControlType.Button)]  // VA2CST: HL2 IO Board auto tune, same as CTRL+TUN
++        HL2AutoTune = 802,
++        [CatCommandAttribute("HL2 Tuner Reset/Bypass", ControlType.Button)]  // VA2CST: HL2 IO Board tuner reset/bypass, same as SHIFT+TUN
++        HL2TunerResetBypass = 803
+     }
+ }// namespace

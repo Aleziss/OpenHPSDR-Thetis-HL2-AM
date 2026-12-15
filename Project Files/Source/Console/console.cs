@@ -35582,6 +35582,7 @@ namespace Thetis
                     mode = DSPMode.USB;
                     break;
                 case "DSB":
+                case "ISB": // VA2CST - DSB/ISB: DSB button reads "ISB" when stereo is selected
                     mode = DSPMode.DSB;
                     break;
                 case "CWL":
@@ -35597,6 +35598,7 @@ namespace Thetis
                     mode = DSPMode.AM;
                     break;
                 case "SAM":
+                case "SAS": // VA2CST - SAM stereo: SAM button reads "SAS" when stereo is selected
                     mode = DSPMode.SAM;
                     break;
                 case "SPEC":
@@ -39157,6 +39159,7 @@ namespace Thetis
                     SetRX2Mode(DSPMode.USB);
                     break;
                 case "DSB":
+                case "ISB": // VA2CST - DSB/ISB: DSB button reads "ISB" when stereo is selected
                     SetRX2Mode(DSPMode.DSB);
                     break;
                 case "CWL":
@@ -39172,6 +39175,7 @@ namespace Thetis
                     SetRX2Mode(DSPMode.AM);
                     break;
                 case "SAM":
+                case "SAS": // VA2CST - SAM stereo: SAM button reads "SAS" when stereo is selected
                     SetRX2Mode(DSPMode.SAM);
                     break;
                 case "DIGL":
@@ -45624,6 +45628,54 @@ namespace Thetis
         {
             if (IsRightButton(e)) SetupForm.ShowSetupTab(Setup.SetupTab.AM_Tab);
         }
+
+        // VA2CST - independent sideband filters - begin
+        // Setup -> DSP -> AM/SAM/DSB, one checkbox per receiver. In SAM and DSB the filter edges are dragged
+        // independently by default and SHIFT + drag keeps the filter symmetric. Other modes are unchanged
+        // (Thetis default: symmetric, SHIFT + drag = independent edges).
+        public bool RX1IndependentSidebandFilters { get; set; } = false;
+        public bool RX2IndependentSidebandFilters { get; set; } = false;
+        private bool IndependentSidebandFiltersActive(int rx)
+        {
+            DSPMode m = (rx == 2) ? _rx2_dsp_mode : _rx1_dsp_mode;
+            bool on = (rx == 2) ? RX2IndependentSidebandFilters : RX1IndependentSidebandFilters;
+            return on && (m == DSPMode.SAM || m == DSPMode.DSB);
+        }
+
+        // Right-click on DSB (RX1) and on AM / SAM / DSB (RX2) opens Setup -> DSP -> AM/SAM/DSB, like AM / SAM on RX1
+        private void radModeDSB_MouseDown(object sender, MouseEventArgs e)
+        {
+            if (IsRightButton(e)) SetupForm.ShowSetupTab(Setup.SetupTab.AM_Tab);
+        }
+        private void radRX2ModeAMSAMDSB_MouseDown(object sender, MouseEventArgs e)
+        {
+            if (IsRightButton(e)) SetupForm.ShowSetupTab(Setup.SetupTab.AM_Tab);
+        }
+        // VA2CST - independent sideband filters - end
+
+        // VA2CST - SAM stereo - begin
+        // Indicator: the SAM mode button reads "SAS" while SAM stereo is selected for that receiver.
+        // rx = 1 (RX1 buttons) or 2 (RX2 buttons). Only the button text changes; the mode itself is still SAM.
+        public void SetSAMStereoIndicator(int rx, bool stereo)
+        {
+            RadioButtonTS btn = (rx == 2) ? radRX2ModeSAM : radModeSAM;
+            if (btn == null) return;
+            string text = stereo ? "SAS" : "SAM";
+            if (btn.InvokeRequired)
+                btn.BeginInvoke(new Action(() => btn.Text = text));
+            else
+                btn.Text = text;
+
+            // VA2CST - DSB/ISB: the same Stereo choice gives ISB (LSB left, USB right) in DSB
+            RadioButtonTS btnDSB = (rx == 2) ? radRX2ModeDSB : radModeDSB;
+            if (btnDSB == null) return;
+            string textDSB = stereo ? "ISB" : "DSB";
+            if (btnDSB.InvokeRequired)
+                btnDSB.BeginInvoke(new Action(() => btnDSB.Text = textDSB));
+            else
+                btnDSB.Text = textDSB;
+        }
+        // VA2CST - SAM stereo - end
         private void chkCWAPFEnabled_MouseDown(object sender, MouseEventArgs e)
         {
             if (IsRightButton(e)) SetupForm.ShowSetupTab(Setup.SetupTab.DSPAudio_Tab);
@@ -51733,7 +51785,8 @@ namespace Thetis
                                 int lowerLimit;
                                 int new_low;
 
-                                bool bMirrorSidebands = CurrentDSPhasTwoSidebands(1) && !Common.ShiftKeyDown;
+                                // VA2CST - independent sideband filters: when enabled (SAM/DSB), edges are independent and SHIFT mirrors
+                                bool bMirrorSidebands = CurrentDSPhasTwoSidebands(1) && (Common.ShiftKeyDown == IndependentSidebandFiltersActive(1));
 
                                 if (bMirrorSidebands)
                                     lowerLimit = 10;
@@ -51763,7 +51816,8 @@ namespace Thetis
                                 int upperLimit;
                                 int new_high;
 
-                                bool bMirrorSidebands = CurrentDSPhasTwoSidebands(1) && !Common.ShiftKeyDown;
+                                // VA2CST - independent sideband filters: when enabled (SAM/DSB), edges are independent and SHIFT mirrors
+                                bool bMirrorSidebands = CurrentDSPhasTwoSidebands(1) && (Common.ShiftKeyDown == IndependentSidebandFiltersActive(1));
 
                                 if (bMirrorSidebands)
                                     upperLimit = -10;
@@ -51809,7 +51863,8 @@ namespace Thetis
                                 int lowerLimit;
                                 int new_low;
 
-                                bool bMirrorSidebands = CurrentDSPhasTwoSidebands(2) && !Common.ShiftKeyDown;
+                                // VA2CST - independent sideband filters: when enabled (SAM/DSB), edges are independent and SHIFT mirrors
+                                bool bMirrorSidebands = CurrentDSPhasTwoSidebands(2) && (Common.ShiftKeyDown == IndependentSidebandFiltersActive(2));
 
                                 if (bMirrorSidebands)
                                     lowerLimit = 10;
@@ -51839,7 +51894,8 @@ namespace Thetis
                                 int upperLimit;
                                 int new_high;
 
-                                bool bMirrorSidebands = CurrentDSPhasTwoSidebands(2) && !Common.ShiftKeyDown;
+                                // VA2CST - independent sideband filters: when enabled (SAM/DSB), edges are independent and SHIFT mirrors
+                                bool bMirrorSidebands = CurrentDSPhasTwoSidebands(2) && (Common.ShiftKeyDown == IndependentSidebandFiltersActive(2));
 
                                 if (bMirrorSidebands)
                                     upperLimit = -10;

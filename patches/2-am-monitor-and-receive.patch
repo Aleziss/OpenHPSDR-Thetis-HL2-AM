@@ -1,0 +1,2445 @@
+diff --git a/Project Files/Source/ChannelMaster/cmaster.c b/Project Files/Source/ChannelMaster/cmaster.c
+index ea7286b..449ad4c 100644
+--- a/Project Files/Source/ChannelMaster/cmaster.c	
++++ b/Project Files/Source/ChannelMaster/cmaster.c	
+@@ -26,6 +26,12 @@ warren@wpratt.com
+ 
+ #include "cmcomm.h"
+ 
++// VA2CST - Pre-PureSignal monitor - begin
++// exported by wdsp.dll (TXA.c)
++extern void SetTXAPreIQCMonitorRun (int channel, int run);
++extern int GetTXAPreIQCMonitor (int channel, int nsamples, double* out);
++// VA2CST - Pre-PureSignal monitor - end
++
+ cmaster cm  = {0};
+ CMASTER pcm = &cm;
+ 
+@@ -125,6 +131,10 @@ void create_xmtr()
+ 		// out[2] is used for sidetone-out
+ 		for (j = 0; j < 3; j++)
+ 			pcm->xmtr[i].out[j] = (double *) malloc0 (getbuffsize (pcm->cmMAXTxOutRate) * sizeof (complex));
++		// VA2CST - Monitor mono - begin
++		pcm->xmtr[i].monitor_mono = 1;
++		pcm->xmtr[i].monitor_preps = 1;
++		// VA2CST - Monitor mono - end
+ 
+ 		// dexp - vox
+ 		create_dexp (
+@@ -391,6 +401,25 @@ void xcmaster (int stream)
+ 		xsidetone(tx);
+ 		xpipe (stream, 1, pcm->xmtr[tx].out);
+ 		// Spectrum0 (1, stream, 0, 0, pcm->xmtr[tx].out[0]);									// panadapter
++		// VA2CST - Pre-PureSignal monitor - begin
++		// Replace the monitor copy (out[2]) with the signal taken before the PureSignal
++		// correction (WDSP TXA tap). Not in CW: out[2] then holds the sidetone.
++		// The tap comes out of WDSP with the same latency and TX->RX ramp as out[0].
++		SetTXAPreIQCMonitorRun (chid (stream, 0), pcm->xmtr[tx].monitor_preps);
++		if (pcm->xmtr[tx].monitor_preps && !psidetone[tx]->run_st)
++			GetTXAPreIQCMonitor (chid (stream, 0), pcm->xmtr[tx].ch_outsize, pcm->xmtr[tx].out[2]);
++		// VA2CST - Pre-PureSignal monitor - end
++		// VA2CST - Monitor mono - begin
++		// out[2] is a private copy for the monitor (not interleaved/sent to the radio).
++		// Copy I into Q so the monitor is heard in mono (I on both channels).
++		if (pcm->xmtr[tx].monitor_mono)
++		{
++			int n;
++			double* mon = pcm->xmtr[tx].out[2];
++			for (n = 0; n < pcm->xmtr[tx].ch_outsize; n++)
++				mon[2 * n + 1] = mon[2 * n + 0];
++		}
++		// VA2CST - Monitor mono - end
+ 		xMixAudio (0, 0, chid (stream, 0), pcm->xmtr[tx].out[2]);								// mix monitor audio
+ 		xtxgain (pcm->xmtr[tx].pgain);															// Gain for Penelope & amp_protect
+ 		xeer (pcm->xmtr[tx].peer);																// EER transmission
+@@ -425,6 +454,20 @@ void SendpOutboundTCIRxIQ (void (*Outbound)(int id, int nsamples, double* buff))
+ 	pcm->OutboundTCIRxIQ = Outbound;
+ }
+ 
++// VA2CST - Monitor mono - begin
++PORT
++void SetMonitorMono (int xmtr_id, int mono)
++{
++	_InterlockedExchange (&pcm->xmtr[xmtr_id].monitor_mono, mono ? 1 : 0);
++}
++
++PORT
++void SetMonitorPrePS (int xmtr_id, int on)
++{
++	_InterlockedExchange (&pcm->xmtr[xmtr_id].monitor_preps, on ? 1 : 0);
++}
++// VA2CST - Monitor mono - end
++
+ PORT
+ void SendpInboundTCITxAudio (void (*Inbound)(int nsamples, double* buff))
+ {
+diff --git a/Project Files/Source/ChannelMaster/cmaster.h b/Project Files/Source/ChannelMaster/cmaster.h
+index fc7d161..b4dd3cd 100644
+--- a/Project Files/Source/ChannelMaster/cmaster.h	
++++ b/Project Files/Source/ChannelMaster/cmaster.h	
+@@ -94,6 +94,10 @@ typedef struct _cmaster
+ 		ILV pilv;													// interleave for EER
+ 		AAMIX pavoxmix;												// anti-vox mixer
+ 		volatile long use_tci_audio;								// use TCI TX audio instead of other TX sources
++		// VA2CST - Monitor mono - begin
++		volatile long monitor_mono;									// 1 = monitor I on both channels, 0 = original I/Q stereo
++		volatile long monitor_preps;								// 1 = monitor taken before PureSignal correction
++		// VA2CST - Monitor mono - end
+ 	} xmtr[cmMAXxmtr];
+ 
+ } cmaster, *CMASTER;
+diff --git a/Project Files/Source/ChannelMaster/sidetone.h b/Project Files/Source/ChannelMaster/sidetone.h
+index 3ec690f..784eae6 100644
+--- a/Project Files/Source/ChannelMaster/sidetone.h	
++++ b/Project Files/Source/ChannelMaster/sidetone.h	
+@@ -102,6 +102,10 @@ extern void destroy_sidetone(int id);
+ 
+ extern void xsidetone(int id);
+ 
++// VA2CST - Pre-PureSignal monitor - begin
++extern SIDETONE psidetone[];
++// VA2CST - Pre-PureSignal monitor - end
++
+ extern __declspec (dllexport) void SetSidetoneSelectKey(int id, int select);
+ 
+ extern __declspec (dllexport) void keySidetone(int id, int key_select, int state);	// 0 = KEY-UP; 1 = KEY-DOWN
+diff --git a/Project Files/Source/Console/cmaster.cs b/Project Files/Source/Console/cmaster.cs
+index 6491507..f24225d 100644
+--- a/Project Files/Source/Console/cmaster.cs	
++++ b/Project Files/Source/Console/cmaster.cs	
+@@ -88,6 +88,14 @@ namespace Thetis
+         [DllImport("ChannelMaster.dll", EntryPoint = "set_cmdefault_rates", CallingConvention = CallingConvention.Cdecl)]
+         public static extern void SetCMDefaultRates(int* xcm_inrates, int aud_outrate, int* rcvr_ch_outrates, int* xmtr_ch_outrates);
+ 
++        // VA2CST - Monitor mono - begin
++        [DllImport("ChannelMaster.dll", EntryPoint = "SetMonitorMono", CallingConvention = CallingConvention.Cdecl)]
++        public static extern void SetMonitorMono(int xmtr_id, int mono);
++
++        [DllImport("ChannelMaster.dll", EntryPoint = "SetMonitorPrePS", CallingConvention = CallingConvention.Cdecl)]
++        public static extern void SetMonitorPrePS(int xmtr_id, int on);
++        // VA2CST - Monitor mono - end
++
+         [DllImport("ChannelMaster.dll", EntryPoint = "SetXcmInrate", CallingConvention = CallingConvention.Cdecl)]
+         public static extern void SetXcmInrate(int in_id, int rate);
+ 
+diff --git a/Project Files/Source/Console/console.Designer.cs b/Project Files/Source/Console/console.Designer.cs
+index ad9dff8..168db9d 100644
+--- a/Project Files/Source/Console/console.Designer.cs	
++++ b/Project Files/Source/Console/console.Designer.cs	
+@@ -1878,6 +1878,9 @@
+             this.chkMON.Name = "chkMON";
+             this.toolTip1.SetToolTip(this.chkMON, resources.GetString("chkMON.ToolTip"));
+             this.chkMON.CheckedChanged += new System.EventHandler(this.chkMON_CheckedChanged);
++            // VA2CST - MON right-click opens Setup -> Transmit - begin
++            this.chkMON.MouseDown += new System.Windows.Forms.MouseEventHandler(this.chkMON_MouseDown);
++            // VA2CST - MON right-click opens Setup -> Transmit - end
+             // 
+             // ckQuickRec
+             // 
+@@ -2245,6 +2248,7 @@
+             this.radRX2ModeAM.Name = "radRX2ModeAM";
+             this.toolTip1.SetToolTip(this.radRX2ModeAM, resources.GetString("radRX2ModeAM.ToolTip"));
+             this.radRX2ModeAM.CheckedChanged += new System.EventHandler(this.radRX2ModeButton_CheckedChanged);
++            this.radRX2ModeAM.MouseDown += new System.Windows.Forms.MouseEventHandler(this.radRX2ModeAMSAMDSB_MouseDown); // VA2CST - right-click -> Setup AM/SAM/DSB
+             // 
+             // radRX2ModeLSB
+             // 
+@@ -2263,6 +2267,7 @@
+             this.radRX2ModeSAM.Name = "radRX2ModeSAM";
+             this.toolTip1.SetToolTip(this.radRX2ModeSAM, resources.GetString("radRX2ModeSAM.ToolTip"));
+             this.radRX2ModeSAM.CheckedChanged += new System.EventHandler(this.radRX2ModeButton_CheckedChanged);
++            this.radRX2ModeSAM.MouseDown += new System.Windows.Forms.MouseEventHandler(this.radRX2ModeAMSAMDSB_MouseDown); // VA2CST - right-click -> Setup AM/SAM/DSB
+             // 
+             // radRX2ModeCWL
+             // 
+@@ -2281,6 +2286,7 @@
+             this.radRX2ModeDSB.Name = "radRX2ModeDSB";
+             this.toolTip1.SetToolTip(this.radRX2ModeDSB, resources.GetString("radRX2ModeDSB.ToolTip"));
+             this.radRX2ModeDSB.CheckedChanged += new System.EventHandler(this.radRX2ModeButton_CheckedChanged);
++            this.radRX2ModeDSB.MouseDown += new System.Windows.Forms.MouseEventHandler(this.radRX2ModeAMSAMDSB_MouseDown); // VA2CST - right-click -> Setup AM/SAM/DSB
+             // 
+             // radRX2ModeUSB
+             // 
+@@ -2766,6 +2772,7 @@
+             this.radModeDSB.Name = "radModeDSB";
+             this.toolTip1.SetToolTip(this.radModeDSB, resources.GetString("radModeDSB.ToolTip"));
+             this.radModeDSB.CheckedChanged += new System.EventHandler(this.radModeButton_CheckedChanged);
++            this.radModeDSB.MouseDown += new System.Windows.Forms.MouseEventHandler(this.radModeDSB_MouseDown); // VA2CST - right-click -> Setup AM/SAM/DSB
+             // 
+             // radModeUSB
+             // 
+diff --git a/Project Files/Source/Console/console.cs b/Project Files/Source/Console/console.cs
+index 03cf0a0..5b63dd5 100644
+--- a/Project Files/Source/Console/console.cs	
++++ b/Project Files/Source/Console/console.cs	
+@@ -35582,6 +35582,7 @@ namespace Thetis
+                     mode = DSPMode.USB;
+                     break;
+                 case "DSB":
++                case "ISB": // VA2CST - DSB/ISB: DSB button reads "ISB" when stereo is selected
+                     mode = DSPMode.DSB;
+                     break;
+                 case "CWL":
+@@ -35597,6 +35598,7 @@ namespace Thetis
+                     mode = DSPMode.AM;
+                     break;
+                 case "SAM":
++                case "SAS": // VA2CST - SAM stereo: SAM button reads "SAS" when stereo is selected
+                     mode = DSPMode.SAM;
+                     break;
+                 case "SPEC":
+@@ -39157,6 +39159,7 @@ namespace Thetis
+                     SetRX2Mode(DSPMode.USB);
+                     break;
+                 case "DSB":
++                case "ISB": // VA2CST - DSB/ISB: DSB button reads "ISB" when stereo is selected
+                     SetRX2Mode(DSPMode.DSB);
+                     break;
+                 case "CWL":
+@@ -39172,6 +39175,7 @@ namespace Thetis
+                     SetRX2Mode(DSPMode.AM);
+                     break;
+                 case "SAM":
++                case "SAS": // VA2CST - SAM stereo: SAM button reads "SAS" when stereo is selected
+                     SetRX2Mode(DSPMode.SAM);
+                     break;
+                 case "DIGL":
+@@ -45624,6 +45628,54 @@ namespace Thetis
+         {
+             if (IsRightButton(e)) SetupForm.ShowSetupTab(Setup.SetupTab.AM_Tab);
+         }
++
++        // VA2CST - independent sideband filters - begin
++        // Setup -> DSP -> AM/SAM/DSB, one checkbox per receiver. In SAM and DSB the filter edges are dragged
++        // independently by default and SHIFT + drag keeps the filter symmetric. Other modes are unchanged
++        // (Thetis default: symmetric, SHIFT + drag = independent edges).
++        public bool RX1IndependentSidebandFilters { get; set; } = false;
++        public bool RX2IndependentSidebandFilters { get; set; } = false;
++        private bool IndependentSidebandFiltersActive(int rx)
++        {
++            DSPMode m = (rx == 2) ? _rx2_dsp_mode : _rx1_dsp_mode;
++            bool on = (rx == 2) ? RX2IndependentSidebandFilters : RX1IndependentSidebandFilters;
++            return on && (m == DSPMode.SAM || m == DSPMode.DSB);
++        }
++
++        // Right-click on DSB (RX1) and on AM / SAM / DSB (RX2) opens Setup -> DSP -> AM/SAM/DSB, like AM / SAM on RX1
++        private void radModeDSB_MouseDown(object sender, MouseEventArgs e)
++        {
++            if (IsRightButton(e)) SetupForm.ShowSetupTab(Setup.SetupTab.AM_Tab);
++        }
++        private void radRX2ModeAMSAMDSB_MouseDown(object sender, MouseEventArgs e)
++        {
++            if (IsRightButton(e)) SetupForm.ShowSetupTab(Setup.SetupTab.AM_Tab);
++        }
++        // VA2CST - independent sideband filters - end
++
++        // VA2CST - SAM stereo - begin
++        // Indicator: the SAM mode button reads "SAS" while SAM stereo is selected for that receiver.
++        // rx = 1 (RX1 buttons) or 2 (RX2 buttons). Only the button text changes; the mode itself is still SAM.
++        public void SetSAMStereoIndicator(int rx, bool stereo)
++        {
++            RadioButtonTS btn = (rx == 2) ? radRX2ModeSAM : radModeSAM;
++            if (btn == null) return;
++            string text = stereo ? "SAS" : "SAM";
++            if (btn.InvokeRequired)
++                btn.BeginInvoke(new Action(() => btn.Text = text));
++            else
++                btn.Text = text;
++
++            // VA2CST - DSB/ISB: the same Stereo choice gives ISB (LSB left, USB right) in DSB
++            RadioButtonTS btnDSB = (rx == 2) ? radRX2ModeDSB : radModeDSB;
++            if (btnDSB == null) return;
++            string textDSB = stereo ? "ISB" : "DSB";
++            if (btnDSB.InvokeRequired)
++                btnDSB.BeginInvoke(new Action(() => btnDSB.Text = textDSB));
++            else
++                btnDSB.Text = textDSB;
++        }
++        // VA2CST - SAM stereo - end
+         private void chkCWAPFEnabled_MouseDown(object sender, MouseEventArgs e)
+         {
+             if (IsRightButton(e)) SetupForm.ShowSetupTab(Setup.SetupTab.DSPAudio_Tab);
+@@ -45652,6 +45704,12 @@ namespace Thetis
+         {
+             if (IsRightButton(e)) SetupForm.ShowSetupTab(Setup.SetupTab.ALCAGC_Tab);
+         }
++        // VA2CST - MON right-click opens Setup -> Transmit - begin
++        private void chkMON_MouseDown(object sender, MouseEventArgs e)
++        {
++            if (IsRightButton(e)) SetupForm.ShowSetupTab(Setup.SetupTab.Transmit_Tab);
++        }
++        // VA2CST - MON right-click opens Setup -> Transmit - end
+         private void chkMicMute_MouseDown(object sender, MouseEventArgs e)
+         {
+             if (IsRightButton(e)) SetupForm.ShowSetupTab(Setup.SetupTab.Transmit_Tab);
+@@ -51727,7 +51785,8 @@ namespace Thetis
+                                 int lowerLimit;
+                                 int new_low;
+ 
+-                                bool bMirrorSidebands = CurrentDSPhasTwoSidebands(1) && !Common.ShiftKeyDown;
++                                // VA2CST - independent sideband filters: when enabled (SAM/DSB), edges are independent and SHIFT mirrors
++                                bool bMirrorSidebands = CurrentDSPhasTwoSidebands(1) && (Common.ShiftKeyDown == IndependentSidebandFiltersActive(1));
+ 
+                                 if (bMirrorSidebands)
+                                     lowerLimit = 10;
+@@ -51757,7 +51816,8 @@ namespace Thetis
+                                 int upperLimit;
+                                 int new_high;
+ 
+-                                bool bMirrorSidebands = CurrentDSPhasTwoSidebands(1) && !Common.ShiftKeyDown;
++                                // VA2CST - independent sideband filters: when enabled (SAM/DSB), edges are independent and SHIFT mirrors
++                                bool bMirrorSidebands = CurrentDSPhasTwoSidebands(1) && (Common.ShiftKeyDown == IndependentSidebandFiltersActive(1));
+ 
+                                 if (bMirrorSidebands)
+                                     upperLimit = -10;
+@@ -51803,7 +51863,8 @@ namespace Thetis
+                                 int lowerLimit;
+                                 int new_low;
+ 
+-                                bool bMirrorSidebands = CurrentDSPhasTwoSidebands(2) && !Common.ShiftKeyDown;
++                                // VA2CST - independent sideband filters: when enabled (SAM/DSB), edges are independent and SHIFT mirrors
++                                bool bMirrorSidebands = CurrentDSPhasTwoSidebands(2) && (Common.ShiftKeyDown == IndependentSidebandFiltersActive(2));
+ 
+                                 if (bMirrorSidebands)
+                                     lowerLimit = 10;
+@@ -51833,7 +51894,8 @@ namespace Thetis
+                                 int upperLimit;
+                                 int new_high;
+ 
+-                                bool bMirrorSidebands = CurrentDSPhasTwoSidebands(2) && !Common.ShiftKeyDown;
++                                // VA2CST - independent sideband filters: when enabled (SAM/DSB), edges are independent and SHIFT mirrors
++                                bool bMirrorSidebands = CurrentDSPhasTwoSidebands(2) && (Common.ShiftKeyDown == IndependentSidebandFiltersActive(2));
+ 
+                                 if (bMirrorSidebands)
+                                     upperLimit = -10;
+diff --git a/Project Files/Source/Console/dsp.cs b/Project Files/Source/Console/dsp.cs
+index 3898f26..6fe8915 100644
+--- a/Project Files/Source/Console/dsp.cs	
++++ b/Project Files/Source/Console/dsp.cs	
+@@ -152,6 +152,11 @@ namespace Thetis
+         [DllImport("wdsp.dll", EntryPoint = "SetRXAAMDSBMode", CallingConvention = CallingConvention.Cdecl)]
+         public static extern void SetRXAAMDSBMode(int channel, int sbmode);
+ 
++        // VA2CST - SAM stereo - begin
++        [DllImport("wdsp.dll", EntryPoint = "SetRXAAMDStereo", CallingConvention = CallingConvention.Cdecl)]
++        public static extern void SetRXAAMDStereo(int channel, int stereo);
++        // VA2CST - SAM stereo - end
++
+         [DllImport("wdsp.dll", EntryPoint = "SetRXAAMDFadeLevel", CallingConvention = CallingConvention.Cdecl)]
+         public static extern void SetRXAAMDFadeLevel(int channel, int fadelevel);
+ 
+@@ -167,6 +172,31 @@ namespace Thetis
+         [DllImport("wdsp.dll", EntryPoint = "SetTXAAMCarrierLevel", CallingConvention = CallingConvention.Cdecl)]
+         public static extern void SetTXAAMCarrierLevel(int channel, double carrier);
+ 
++        // VA2CST - AM asymmetry - begin
++        [DllImport("wdsp.dll", EntryPoint = "SetTXAAMAsymRun", CallingConvention = CallingConvention.Cdecl)]
++        public static extern void SetTXAAMAsymRun(int channel, int run);
++
++        [DllImport("wdsp.dll", EntryPoint = "SetTXAAMAsymPosPeak", CallingConvention = CallingConvention.Cdecl)]
++        public static extern void SetTXAAMAsymPosPeak(int channel, double pos_peak);
++
++        [DllImport("wdsp.dll", EntryPoint = "SetTXAAMAsymNegLimit", CallingConvention = CallingConvention.Cdecl)]
++        public static extern void SetTXAAMAsymNegLimit(int channel, double neg_limit);
++        // VA2CST - AM asymmetry - end
++
++        // VA2CST - AM carrier control - begin
++        [DllImport("wdsp.dll", EntryPoint = "SetTXAAMCarrierCtrlMode", CallingConvention = CallingConvention.Cdecl)]
++        public static extern void SetTXAAMCarrierCtrlMode(int channel, int mode);
++
++        [DllImport("wdsp.dll", EntryPoint = "SetTXAAMCarrierCtrlDepth", CallingConvention = CallingConvention.Cdecl)]
++        public static extern void SetTXAAMCarrierCtrlDepth(int channel, double depth_db);
++
++        [DllImport("wdsp.dll", EntryPoint = "SetTXAAMCarrierCtrlAttack", CallingConvention = CallingConvention.Cdecl)]
++        public static extern void SetTXAAMCarrierCtrlAttack(int channel, double attack_ms);
++
++        [DllImport("wdsp.dll", EntryPoint = "SetTXAAMCarrierCtrlRelease", CallingConvention = CallingConvention.Cdecl)]
++        public static extern void SetTXAAMCarrierCtrlRelease(int channel, double release_ms);
++        // VA2CST - AM carrier control - end
++
+         [DllImport("wdsp.dll", EntryPoint = "SetRXAANFRun", CallingConvention = CallingConvention.Cdecl)]
+         public static extern void SetRXAANFRun(int channel, bool run);
+ 
+diff --git a/Project Files/Source/Console/radio.cs b/Project Files/Source/Console/radio.cs
+index 2ade9ee..891727d 100644
+--- a/Project Files/Source/Console/radio.cs	
++++ b/Project Files/Source/Console/radio.cs	
+@@ -338,6 +338,7 @@ namespace Thetis
+             this.RXCBLPosition = rx.rx_cbl_position;
+             this.RXAMDFadeLevel = rx.rx_amd_fadelevel;
+             this.RXAMDSBMode = rx.rx_amd_sbmode;
++            this.RXAMDStereo = rx.rx_amd_stereo; // VA2CST - SAM stereo
+             this.RXBandpassWindow = rx.rx_bandpass_window;
+             this.RXPreGenRun = rx.rx_pregen_run;
+             this.RXPreGenMode = rx.rx_pregen_mode;
+@@ -441,6 +442,7 @@ namespace Thetis
+             RXCBLPosition = rx_cbl_position;
+             RXAMDFadeLevel = rx_amd_fadelevel;
+             RXAMDSBMode = rx_amd_sbmode;
++            RXAMDStereo = rx_amd_stereo; // VA2CST - SAM stereo
+             RXBandpassWindow = rx_bandpass_window;
+             RXPreGenRun = rx_pregen_run;
+             RXPreGenMode = rx_pregen_mode;
+@@ -1717,6 +1719,28 @@ namespace Thetis
+             }
+         }
+ 
++        // VA2CST - SAM stereo - begin
++        // SAM stereo output: LSB -> left, USB -> right (0 = off, 1 = on)
++        private int rx_amd_stereo_dsp = 0;
++        private int rx_amd_stereo = 0;
++        public int RXAMDStereo
++        {
++            get { return rx_amd_stereo; }
++            set
++            {
++                rx_amd_stereo = value;
++                if (update)
++                {
++                    if (value != rx_amd_stereo_dsp || force)
++                    {
++                        WDSP.SetRXAAMDStereo(WDSP.id(thread, subrx), value);
++                        rx_amd_stereo_dsp = value;
++                    }
++                }
++            }
++        }
++        // VA2CST - SAM stereo - end
++
+         private int rx_bandpass_window_dsp = 0;
+         private int rx_bandpass_window = 0;
+         public int RXBandpassWindow
+@@ -2498,6 +2522,17 @@ namespace Thetis
+ 			TXEQOn = tx_eq_on;
+ 			Notch160 = notch_160;
+ 			TXAMCarrierLevel = tx_am_carrier_level;
++			// VA2CST - AM asymmetry - begin
++			TXAMAsymRun = tx_am_asym_run;
++			TXAMAsymPosPeak = tx_am_asym_pos_peak;
++			TXAMAsymNegLimit = tx_am_asym_neg_limit;
++			// VA2CST - AM asymmetry - end
++			// VA2CST - AM carrier control - begin
++			TXAMCarrierCtrlMode = tx_am_cc_mode;
++			TXAMCarrierCtrlDepth = tx_am_cc_depth;
++			TXAMCarrierCtrlAttack = tx_am_cc_attack;
++			TXAMCarrierCtrlRelease = tx_am_cc_release;
++			// VA2CST - AM carrier control - end
+ 			TXALCDecay = tx_alc_decay;
+ 			TXLevelerMaxGain = tx_leveler_max_gain;
+ 			TXLevelerDecay = tx_leveler_decay;
+@@ -2958,6 +2993,143 @@ namespace Thetis
+ 			}
+ 		}
+ 
++		// VA2CST - AM asymmetry - begin
++		private bool tx_am_asym_run_dsp = false;
++		private bool tx_am_asym_run = false;
++		public bool TXAMAsymRun
++		{
++			get { return tx_am_asym_run; }
++			set
++			{
++				tx_am_asym_run = value;
++				if (update)
++				{
++					if (value != tx_am_asym_run_dsp || force)
++					{
++						WDSP.SetTXAAMAsymRun(WDSP.id(thread, 0), value ? 1 : 0);
++						tx_am_asym_run_dsp = value;
++					}
++				}
++			}
++		}
++
++		private double tx_am_asym_pos_peak_dsp = 1.5;
++		private double tx_am_asym_pos_peak = 1.5;
++		public double TXAMAsymPosPeak
++		{
++			get { return tx_am_asym_pos_peak; }
++			set
++			{
++				tx_am_asym_pos_peak = value;
++				if (update)
++				{
++					if (value != tx_am_asym_pos_peak_dsp || force)
++					{
++						WDSP.SetTXAAMAsymPosPeak(WDSP.id(thread, 0), value);
++						tx_am_asym_pos_peak_dsp = value;
++					}
++				}
++			}
++		}
++
++		private double tx_am_asym_neg_limit_dsp = 0.95;
++		private double tx_am_asym_neg_limit = 0.95;
++		public double TXAMAsymNegLimit
++		{
++			get { return tx_am_asym_neg_limit; }
++			set
++			{
++				tx_am_asym_neg_limit = value;
++				if (update)
++				{
++					if (value != tx_am_asym_neg_limit_dsp || force)
++					{
++						WDSP.SetTXAAMAsymNegLimit(WDSP.id(thread, 0), value);
++						tx_am_asym_neg_limit_dsp = value;
++					}
++				}
++			}
++		}
++		// VA2CST - AM asymmetry - end
++
++		// VA2CST - AM carrier control - begin
++		private int tx_am_cc_mode_dsp = 0;
++		private int tx_am_cc_mode = 0;
++		public int TXAMCarrierCtrlMode
++		{
++			get { return tx_am_cc_mode; }
++			set
++			{
++				tx_am_cc_mode = value;
++				if (update)
++				{
++					if (value != tx_am_cc_mode_dsp || force)
++					{
++						WDSP.SetTXAAMCarrierCtrlMode(WDSP.id(thread, 0), value);
++						tx_am_cc_mode_dsp = value;
++					}
++				}
++			}
++		}
++
++		private double tx_am_cc_depth_dsp = 3.0;
++		private double tx_am_cc_depth = 3.0;
++		public double TXAMCarrierCtrlDepth
++		{
++			get { return tx_am_cc_depth; }
++			set
++			{
++				tx_am_cc_depth = value;
++				if (update)
++				{
++					if (value != tx_am_cc_depth_dsp || force)
++					{
++						WDSP.SetTXAAMCarrierCtrlDepth(WDSP.id(thread, 0), value);
++						tx_am_cc_depth_dsp = value;
++					}
++				}
++			}
++		}
++
++		private double tx_am_cc_attack_dsp = 5.0;
++		private double tx_am_cc_attack = 5.0;
++		public double TXAMCarrierCtrlAttack
++		{
++			get { return tx_am_cc_attack; }
++			set
++			{
++				tx_am_cc_attack = value;
++				if (update)
++				{
++					if (value != tx_am_cc_attack_dsp || force)
++					{
++						WDSP.SetTXAAMCarrierCtrlAttack(WDSP.id(thread, 0), value);
++						tx_am_cc_attack_dsp = value;
++					}
++				}
++			}
++		}
++
++		private double tx_am_cc_release_dsp = 300.0;
++		private double tx_am_cc_release = 300.0;
++		public double TXAMCarrierCtrlRelease
++		{
++			get { return tx_am_cc_release; }
++			set
++			{
++				tx_am_cc_release = value;
++				if (update)
++				{
++					if (value != tx_am_cc_release_dsp || force)
++					{
++						WDSP.SetTXAAMCarrierCtrlRelease(WDSP.id(thread, 0), value);
++						tx_am_cc_release_dsp = value;
++					}
++				}
++			}
++		}
++		// VA2CST - AM carrier control - end
++
+ 		private int tx_alc_decay_dsp = 10;
+ 		private int tx_alc_decay = 10;
+ 		public int TXALCDecay
+diff --git a/Project Files/Source/Console/setup.cs b/Project Files/Source/Console/setup.cs
+index 1ed9964..d6f9c22 100644
+--- a/Project Files/Source/Console/setup.cs	
++++ b/Project Files/Source/Console/setup.cs	
+@@ -328,6 +328,9 @@ namespace Thetis
+             comboDSPCWRXFiltType.SelectedIndex = 0;
+             comboDSPDigRXFiltType.SelectedIndex = 0;
+             comboDSPDigTXFiltType.SelectedIndex = 0;
++            // VA2CST - AM carrier control - begin
++            comboAMCarrierCtrlMode.SelectedIndex = 0;
++            // VA2CST - AM carrier control - end
+ 
+             comboDispWinType.Text = "Hann";
+             comboRX2DispWinType.Text = "Hann";
+@@ -2513,12 +2516,16 @@ namespace Thetis
+             // AM/SAM Tab
+             chkLevelFades_CheckedChanged(this, e);
+             chkRX2LevelFades_CheckedChanged(this, e);
++            chkIndepSBFilters_CheckedChanged(this, e); // VA2CST - independent sideband filters
++            chkRX2IndepSBFilters_CheckedChanged(this, e); // VA2CST - independent sideband filters
+             radLSBUSB_CheckedChanged(this, e);
+             radLSB_CheckedChanged(this, e);
+             radUSB_CheckedChanged(this, e);
+             radRX2LSBUSB_CheckedChanged(this, e);
+             radRX2LSB_CheckedChanged(this, e);
+             radRX2USB_CheckedChanged(this, e);
++            radStereo_CheckedChanged(this, e); // VA2CST - SAM stereo
++            radRX2Stereo_CheckedChanged(this, e); // VA2CST - SAM stereo
+             chkCBlock_CheckedChanged(this, e);
+             chkRX2CBlock_CheckedChanged(this, e);
+             radTXDSB_CheckedChanged(this, e);
+@@ -2595,6 +2602,17 @@ namespace Thetis
+             udMicGainMin_ValueChanged(this, e);
+             udLineInBoost_ValueChanged(this, e);
+             udTXAMCarrierLevel_ValueChanged(this, e);
++            // VA2CST - AM asymmetry - begin
++            chkAMAsymEnable_CheckedChanged(this, e);
++            udAMAsymPosPeak_ValueChanged(this, e);
++            udAMAsymNegLimit_ValueChanged(this, e);
++            // VA2CST - AM asymmetry - end
++            // VA2CST - AM carrier control - begin
++            comboAMCarrierCtrlMode_SelectedIndexChanged(this, e);
++            udAMCarrierCtrlDepth_ValueChanged(this, e);
++            udAMCarrierCtrlAttack_ValueChanged(this, e);
++            udAMCarrierCtrlRelease_ValueChanged(this, e);
++            // VA2CST - AM carrier control - end
+             chkLimitExtAmpOnOverload_CheckedChanged(this, e);
+             chkSaveTXProfileOnExit_CheckedChanged(this, e);
+             chkRecoverPAProfileFromTXProfile_CheckedChanged(this, e);
+@@ -9965,6 +9983,63 @@ namespace Thetis
+             console.radio.GetDSPTX(0).TXAMCarrierLevel = Math.Sqrt(0.01 * (double)udTXAMCarrierLevel.Value) * 0.5;
+         }
+ 
++        // VA2CST - AM asymmetry - begin
++        private void chkAMAsymEnable_CheckedChanged(object sender, EventArgs e)
++        {
++            // Grey out the settings when disabled (also during load)
++            udAMAsymPosPeak.Enabled = chkAMAsymEnable.Checked;
++            udAMAsymNegLimit.Enabled = chkAMAsymEnable.Checked;
++            if (initializing) return;
++            console.radio.GetDSPTX(0).TXAMAsymRun = chkAMAsymEnable.Checked;
++        }
++
++        private void udAMAsymPosPeak_ValueChanged(object sender, EventArgs e)
++        {
++            if (initializing) return;
++            // UI is in percent, WDSP expects a ratio (150% -> 1.5)
++            console.radio.GetDSPTX(0).TXAMAsymPosPeak = (double)udAMAsymPosPeak.Value / 100.0;
++        }
++
++        private void udAMAsymNegLimit_ValueChanged(object sender, EventArgs e)
++        {
++            if (initializing) return;
++            // UI is in percent, WDSP expects a ratio (95% -> 0.95)
++            console.radio.GetDSPTX(0).TXAMAsymNegLimit = (double)udAMAsymNegLimit.Value / 100.0;
++        }
++        // VA2CST - AM asymmetry - end
++
++        // VA2CST - AM carrier control - begin
++        private void comboAMCarrierCtrlMode_SelectedIndexChanged(object sender, EventArgs e)
++        {
++            // 0 = Off, 1 = AMC, 2 = DCC
++            int mode = comboAMCarrierCtrlMode.SelectedIndex < 0 ? 0 : comboAMCarrierCtrlMode.SelectedIndex;
++            // Grey out the settings when Off (also during load)
++            udAMCarrierCtrlDepth.Enabled = mode != 0;
++            udAMCarrierCtrlAttack.Enabled = mode != 0;
++            udAMCarrierCtrlRelease.Enabled = mode != 0;
++            if (initializing) return;
++            console.radio.GetDSPTX(0).TXAMCarrierCtrlMode = mode;
++        }
++
++        private void udAMCarrierCtrlDepth_ValueChanged(object sender, EventArgs e)
++        {
++            if (initializing) return;
++            console.radio.GetDSPTX(0).TXAMCarrierCtrlDepth = (double)udAMCarrierCtrlDepth.Value;
++        }
++
++        private void udAMCarrierCtrlAttack_ValueChanged(object sender, EventArgs e)
++        {
++            if (initializing) return;
++            console.radio.GetDSPTX(0).TXAMCarrierCtrlAttack = (double)udAMCarrierCtrlAttack.Value;
++        }
++
++        private void udAMCarrierCtrlRelease_ValueChanged(object sender, EventArgs e)
++        {
++            if (initializing) return;
++            console.radio.GetDSPTX(0).TXAMCarrierCtrlRelease = (double)udAMCarrierCtrlRelease.Value;
++        }
++        // VA2CST - AM carrier control - end
++
+         private void chkSaveTXProfileOnExit_CheckedChanged(object sender, EventArgs e)
+         {
+             if (initializing) return;
+@@ -15971,6 +16046,20 @@ namespace Thetis
+             console.ApolloTunerEnabled = chkApolloTuner.Checked;
+         }
+ 
++        // VA2CST - independent sideband filters - begin
++        private void chkIndepSBFilters_CheckedChanged(object sender, EventArgs e)
++        {
++            if (initializing) return;
++            console.RX1IndependentSidebandFilters = chkIndepSBFilters.Checked;
++        }
++
++        private void chkRX2IndepSBFilters_CheckedChanged(object sender, EventArgs e)
++        {
++            if (initializing) return;
++            console.RX2IndependentSidebandFilters = chkRX2IndepSBFilters.Checked;
++        }
++        // VA2CST - independent sideband filters - end
++
+         private void chkLevelFades_CheckedChanged(object sender, EventArgs e)
+         {
+             if (initializing) return;
+@@ -16060,6 +16149,38 @@ namespace Thetis
+                 console.radio.GetDSPRX(1, 1).RXAMDSBMode = 2;
+             }
+         }
++
++        // VA2CST - SAM stereo - begin
++        // "Stereo" = both sidebands (sbmode 0) with LSB on the left and USB on the right.
++        // CheckedChanged also fires when another choice is selected, which turns stereo off.
++        private void radStereo_CheckedChanged(object sender, EventArgs e)
++        {
++            if (initializing) return;
++            int stereo = radStereo.Checked ? 1 : 0;
++            if (radStereo.Checked)
++            {
++                console.radio.GetDSPRX(0, 0).RXAMDSBMode = 0;
++                console.radio.GetDSPRX(0, 1).RXAMDSBMode = 0;
++            }
++            console.radio.GetDSPRX(0, 0).RXAMDStereo = stereo;
++            console.radio.GetDSPRX(0, 1).RXAMDStereo = stereo;
++            console.SetSAMStereoIndicator(1, radStereo.Checked);
++        }
++
++        private void radRX2Stereo_CheckedChanged(object sender, EventArgs e)
++        {
++            if (initializing) return;
++            int stereo = radRX2Stereo.Checked ? 1 : 0;
++            if (radRX2Stereo.Checked)
++            {
++                console.radio.GetDSPRX(1, 0).RXAMDSBMode = 0;
++                console.radio.GetDSPRX(1, 1).RXAMDSBMode = 0;
++            }
++            console.radio.GetDSPRX(1, 0).RXAMDStereo = stereo;
++            console.radio.GetDSPRX(1, 1).RXAMDStereo = stereo;
++            console.SetSAMStereoIndicator(2, radRX2Stereo.Checked);
++        }
++        // VA2CST - SAM stereo - end
+         private string _sAutoCailbratePAOldSelectedProfile = "";
+         private void chkAutoPACalibrate_CheckedChanged(object sender, EventArgs e)
+         {
+@@ -23285,6 +23406,18 @@ namespace Thetis
+             console.IgnoreAFChangeForMonitor = chkIgnoreMasterAFChangeForMonitor.Checked;
+         }
+ 
++        // VA2CST - Monitor mono - begin
++        private void chkMonitorMono_CheckedChanged(object sender, EventArgs e)
++        {
++            cmaster.SetMonitorMono(0, chkMonitorMono.Checked ? 1 : 0);
++        }
++
++        private void chkMonitorPrePS_CheckedChanged(object sender, EventArgs e)
++        {
++            cmaster.SetMonitorPrePS(0, chkMonitorPrePS.Checked ? 1 : 0);
++        }
++        // VA2CST - Monitor mono - end
++
+         public bool ShowDisplayMHzCursorInfo
+         {
+             get { return chkShowMHzOnCursor.Checked; }
+diff --git a/Project Files/Source/Console/setup.designer.cs b/Project Files/Source/Console/setup.designer.cs
+index b77b9f3..038cc01 100644
+--- a/Project Files/Source/Console/setup.designer.cs	
++++ b/Project Files/Source/Console/setup.designer.cs	
+@@ -2464,6 +2464,30 @@
+             this.labelTS161 = new System.Windows.Forms.LabelTS();
+             this.udVSQLMuteTimeConstant = new System.Windows.Forms.NumericUpDownTS();
+             this.grpAMTX = new System.Windows.Forms.GroupBoxTS();
++            // VA2CST - AM asymmetry - begin
++            this.grpAMAsym = new System.Windows.Forms.GroupBoxTS();
++            this.chkAMAsymEnable = new System.Windows.Forms.CheckBoxTS();
++            this.lblAMAsymPosPeak = new System.Windows.Forms.LabelTS();
++            this.udAMAsymPosPeak = new System.Windows.Forms.NumericUpDownTS();
++            this.lblAMAsymPosPeakUnit = new System.Windows.Forms.LabelTS();
++            this.lblAMAsymNegLimit = new System.Windows.Forms.LabelTS();
++            this.udAMAsymNegLimit = new System.Windows.Forms.NumericUpDownTS();
++            this.lblAMAsymNegLimitUnit = new System.Windows.Forms.LabelTS();
++            // VA2CST - AM asymmetry - end
++            // VA2CST - AM carrier control - begin
++            this.grpAMCarrierCtrl = new System.Windows.Forms.GroupBoxTS();
++            this.lblAMCarrierCtrlMode = new System.Windows.Forms.LabelTS();
++            this.comboAMCarrierCtrlMode = new System.Windows.Forms.ComboBoxTS();
++            this.lblAMCarrierCtrlDepth = new System.Windows.Forms.LabelTS();
++            this.udAMCarrierCtrlDepth = new System.Windows.Forms.NumericUpDownTS();
++            this.lblAMCarrierCtrlDepthUnit = new System.Windows.Forms.LabelTS();
++            this.lblAMCarrierCtrlAttack = new System.Windows.Forms.LabelTS();
++            this.udAMCarrierCtrlAttack = new System.Windows.Forms.NumericUpDownTS();
++            this.lblAMCarrierCtrlAttackUnit = new System.Windows.Forms.LabelTS();
++            this.lblAMCarrierCtrlRelease = new System.Windows.Forms.LabelTS();
++            this.udAMCarrierCtrlRelease = new System.Windows.Forms.NumericUpDownTS();
++            this.lblAMCarrierCtrlReleaseUnit = new System.Windows.Forms.LabelTS();
++            // VA2CST - AM carrier control - end
+             this.radTXUSB = new System.Windows.Forms.RadioButtonTS();
+             this.radTXLSB = new System.Windows.Forms.RadioButtonTS();
+             this.radTXDSB = new System.Windows.Forms.RadioButtonTS();
+@@ -2477,10 +2501,13 @@
+             this.chkCBlock_before_rx1 = new System.Windows.Forms.RadioButtonTS();
+             this.chkCBlock = new System.Windows.Forms.CheckBoxTS();
+             this.chkLevelFades = new System.Windows.Forms.CheckBoxTS();
++            this.chkIndepSBFilters = new System.Windows.Forms.CheckBoxTS(); // VA2CST - independent sideband filters
++            this.chkRX2IndepSBFilters = new System.Windows.Forms.CheckBoxTS(); // VA2CST - independent sideband filters
+             this.grpAMSBSEL = new System.Windows.Forms.GroupBoxTS();
+             this.radUSB = new System.Windows.Forms.RadioButtonTS();
+             this.radLSB = new System.Windows.Forms.RadioButtonTS();
+             this.radLSBUSB = new System.Windows.Forms.RadioButtonTS();
++            this.radStereo = new System.Windows.Forms.RadioButtonTS(); // VA2CST - SAM stereo
+             this.grpRX2AMSAM = new System.Windows.Forms.GroupBoxTS();
+             this.panelTS9 = new System.Windows.Forms.PanelTS();
+             this.chkCBlock_after_rx2 = new System.Windows.Forms.RadioButtonTS();
+@@ -2489,6 +2516,7 @@
+             this.chkRX2LevelFades = new System.Windows.Forms.CheckBoxTS();
+             this.grpRX2AMSBSEL = new System.Windows.Forms.GroupBoxTS();
+             this.radRX2USB = new System.Windows.Forms.RadioButtonTS();
++            this.radRX2Stereo = new System.Windows.Forms.RadioButtonTS(); // VA2CST - SAM stereo
+             this.radRX2LSB = new System.Windows.Forms.RadioButtonTS();
+             this.radRX2LSBUSB = new System.Windows.Forms.RadioButtonTS();
+             this.tpDSPFM = new System.Windows.Forms.TabPage();
+@@ -2917,6 +2945,10 @@
+             this.udTXAMCarrierLevel = new System.Windows.Forms.NumericUpDownTS();
+             this.grpTXMonitor = new System.Windows.Forms.GroupBoxTS();
+             this.chkIgnoreMasterAFChangeForMonitor = new System.Windows.Forms.CheckBoxTS();
++            // VA2CST - Monitor mono - begin
++            this.chkMonitorMono = new System.Windows.Forms.CheckBoxTS();
++            this.chkMonitorPrePS = new System.Windows.Forms.CheckBoxTS();
++            // VA2CST - Monitor mono - end
+             this.lblTXAF = new System.Windows.Forms.LabelTS();
+             this.udTXAF = new System.Windows.Forms.NumericUpDownTS();
+             this.grpTXProfile = new System.Windows.Forms.GroupBoxTS();
+@@ -5064,6 +5096,17 @@
+             ((System.ComponentModel.ISupportInitialize)(this.udVSQLUnMuteTimeConstant)).BeginInit();
+             ((System.ComponentModel.ISupportInitialize)(this.udVSQLMuteTimeConstant)).BeginInit();
+             this.grpAMTX.SuspendLayout();
++            // VA2CST - AM asymmetry - begin
++            this.grpAMAsym.SuspendLayout();
++            ((System.ComponentModel.ISupportInitialize)(this.udAMAsymPosPeak)).BeginInit();
++            ((System.ComponentModel.ISupportInitialize)(this.udAMAsymNegLimit)).BeginInit();
++            // VA2CST - AM asymmetry - end
++            // VA2CST - AM carrier control - begin
++            this.grpAMCarrierCtrl.SuspendLayout();
++            ((System.ComponentModel.ISupportInitialize)(this.udAMCarrierCtrlDepth)).BeginInit();
++            ((System.ComponentModel.ISupportInitialize)(this.udAMCarrierCtrlAttack)).BeginInit();
++            ((System.ComponentModel.ISupportInitialize)(this.udAMCarrierCtrlRelease)).BeginInit();
++            // VA2CST - AM carrier control - end
+             this.grpAMSQMaxTail.SuspendLayout();
+             ((System.ComponentModel.ISupportInitialize)(this.udRXAMSQMaxTail)).BeginInit();
+             this.grpAMSAM.SuspendLayout();
+@@ -40314,6 +40357,8 @@
+             this.tpDSPAMSAM.BackColor = System.Drawing.SystemColors.Control;
+             this.tpDSPAMSAM.Controls.Add(this.groupBoxTS28);
+             this.tpDSPAMSAM.Controls.Add(this.grpAMTX);
++            this.tpDSPAMSAM.Controls.Add(this.grpAMAsym); // VA2CST - AM asymmetry
++            this.tpDSPAMSAM.Controls.Add(this.grpAMCarrierCtrl); // VA2CST - AM carrier control
+             this.tpDSPAMSAM.Controls.Add(this.grpAMSQMaxTail);
+             this.tpDSPAMSAM.Controls.Add(this.grpAMSAM);
+             this.tpDSPAMSAM.Controls.Add(this.grpRX2AMSAM);
+@@ -40322,7 +40367,7 @@
+             this.tpDSPAMSAM.Padding = new System.Windows.Forms.Padding(3);
+             this.tpDSPAMSAM.Size = new System.Drawing.Size(724, 414);
+             this.tpDSPAMSAM.TabIndex = 4;
+-            this.tpDSPAMSAM.Text = "AM/SAM";
++            this.tpDSPAMSAM.Text = "AM/SAM/DSB"; // VA2CST - was "AM/SAM"
+             // 
+             // groupBoxTS28
+             // 
+@@ -40438,6 +40483,337 @@
+             0,
+             0});
+             this.udVSQLMuteTimeConstant.ValueChanged += new System.EventHandler(this.udVSQLMuteTimeConstant_ValueChanged);
++            // VA2CST - AM carrier control - begin
++            // 
++            // grpAMCarrierCtrl
++            // 
++            this.grpAMCarrierCtrl.Controls.Add(this.lblAMCarrierCtrlMode);
++            this.grpAMCarrierCtrl.Controls.Add(this.comboAMCarrierCtrlMode);
++            this.grpAMCarrierCtrl.Controls.Add(this.lblAMCarrierCtrlDepth);
++            this.grpAMCarrierCtrl.Controls.Add(this.udAMCarrierCtrlDepth);
++            this.grpAMCarrierCtrl.Controls.Add(this.lblAMCarrierCtrlDepthUnit);
++            this.grpAMCarrierCtrl.Controls.Add(this.lblAMCarrierCtrlAttack);
++            this.grpAMCarrierCtrl.Controls.Add(this.udAMCarrierCtrlAttack);
++            this.grpAMCarrierCtrl.Controls.Add(this.lblAMCarrierCtrlAttackUnit);
++            this.grpAMCarrierCtrl.Controls.Add(this.lblAMCarrierCtrlRelease);
++            this.grpAMCarrierCtrl.Controls.Add(this.udAMCarrierCtrlRelease);
++            this.grpAMCarrierCtrl.Controls.Add(this.lblAMCarrierCtrlReleaseUnit);
++            this.grpAMCarrierCtrl.Location = new System.Drawing.Point(8, 262);
++            this.grpAMCarrierCtrl.Name = "grpAMCarrierCtrl";
++            this.grpAMCarrierCtrl.Size = new System.Drawing.Size(201, 128);
++            this.grpAMCarrierCtrl.TabIndex = 47;
++            this.grpAMCarrierCtrl.TabStop = false;
++            this.grpAMCarrierCtrl.Text = "AM Transmit Carrier Control"; // VA2CST - was "AM Carrier Control"
++            // 
++            // lblAMCarrierCtrlMode
++            // 
++            this.lblAMCarrierCtrlMode.AutoSize = true;
++            this.lblAMCarrierCtrlMode.Image = null;
++            this.lblAMCarrierCtrlMode.Location = new System.Drawing.Point(6, 22);
++            this.lblAMCarrierCtrlMode.Name = "lblAMCarrierCtrlMode";
++            this.lblAMCarrierCtrlMode.Size = new System.Drawing.Size(37, 13);
++            this.lblAMCarrierCtrlMode.TabIndex = 0;
++            this.lblAMCarrierCtrlMode.Text = "Mode:";
++            // 
++            // comboAMCarrierCtrlMode
++            // 
++            this.comboAMCarrierCtrlMode.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
++            this.comboAMCarrierCtrlMode.Items.AddRange(new object[] {
++            "Off",
++            "AMC",
++            "DCC"});
++            this.comboAMCarrierCtrlMode.Location = new System.Drawing.Point(100, 19);
++            this.comboAMCarrierCtrlMode.Name = "comboAMCarrierCtrlMode";
++            this.comboAMCarrierCtrlMode.Size = new System.Drawing.Size(80, 21);
++            this.comboAMCarrierCtrlMode.TabIndex = 1;
++            this.toolTip1.SetToolTip(this.comboAMCarrierCtrlMode, "Off: normal AM. AMC: carrier is reduced on loud audio. DCC: carrier is reduced during silence.");
++            this.comboAMCarrierCtrlMode.SelectedIndexChanged += new System.EventHandler(this.comboAMCarrierCtrlMode_SelectedIndexChanged);
++            // 
++            // lblAMCarrierCtrlDepth
++            // 
++            this.lblAMCarrierCtrlDepth.AutoSize = true;
++            this.lblAMCarrierCtrlDepth.Image = null;
++            this.lblAMCarrierCtrlDepth.Location = new System.Drawing.Point(6, 49);
++            this.lblAMCarrierCtrlDepth.Name = "lblAMCarrierCtrlDepth";
++            this.lblAMCarrierCtrlDepth.Size = new System.Drawing.Size(39, 13);
++            this.lblAMCarrierCtrlDepth.TabIndex = 2;
++            this.lblAMCarrierCtrlDepth.Text = "Depth:";
++            // 
++            // udAMCarrierCtrlDepth
++            // 
++            this.udAMCarrierCtrlDepth.Enabled = false;
++            this.udAMCarrierCtrlDepth.Increment = new decimal(new int[] {
++            1,
++            0,
++            0,
++            0});
++            this.udAMCarrierCtrlDepth.Location = new System.Drawing.Point(100, 47);
++            this.udAMCarrierCtrlDepth.Maximum = new decimal(new int[] {
++            6,
++            0,
++            0,
++            0});
++            this.udAMCarrierCtrlDepth.Minimum = new decimal(new int[] {
++            1,
++            0,
++            0,
++            0});
++            this.udAMCarrierCtrlDepth.Name = "udAMCarrierCtrlDepth";
++            this.udAMCarrierCtrlDepth.Size = new System.Drawing.Size(53, 20);
++            this.udAMCarrierCtrlDepth.TabIndex = 3;
++            this.udAMCarrierCtrlDepth.TinyStep = false;
++            this.toolTip1.SetToolTip(this.udAMCarrierCtrlDepth, "Maximum carrier reduction in dB (3 dB = carrier at about 70%).");
++            this.udAMCarrierCtrlDepth.Value = new decimal(new int[] {
++            3,
++            0,
++            0,
++            0});
++            this.udAMCarrierCtrlDepth.ValueChanged += new System.EventHandler(this.udAMCarrierCtrlDepth_ValueChanged);
++            // 
++            // lblAMCarrierCtrlDepthUnit
++            // 
++            this.lblAMCarrierCtrlDepthUnit.AutoSize = true;
++            this.lblAMCarrierCtrlDepthUnit.Image = null;
++            this.lblAMCarrierCtrlDepthUnit.Location = new System.Drawing.Point(159, 49);
++            this.lblAMCarrierCtrlDepthUnit.Name = "lblAMCarrierCtrlDepthUnit";
++            this.lblAMCarrierCtrlDepthUnit.Size = new System.Drawing.Size(26, 13);
++            this.lblAMCarrierCtrlDepthUnit.TabIndex = 4;
++            this.lblAMCarrierCtrlDepthUnit.Text = "(dB)";
++            // 
++            // lblAMCarrierCtrlAttack
++            // 
++            this.lblAMCarrierCtrlAttack.AutoSize = true;
++            this.lblAMCarrierCtrlAttack.Image = null;
++            this.lblAMCarrierCtrlAttack.Location = new System.Drawing.Point(6, 75);
++            this.lblAMCarrierCtrlAttack.Name = "lblAMCarrierCtrlAttack";
++            this.lblAMCarrierCtrlAttack.Size = new System.Drawing.Size(41, 13);
++            this.lblAMCarrierCtrlAttack.TabIndex = 5;
++            this.lblAMCarrierCtrlAttack.Text = "Attack:";
++            // 
++            // udAMCarrierCtrlAttack
++            // 
++            this.udAMCarrierCtrlAttack.Enabled = false;
++            this.udAMCarrierCtrlAttack.Increment = new decimal(new int[] {
++            1,
++            0,
++            0,
++            0});
++            this.udAMCarrierCtrlAttack.Location = new System.Drawing.Point(100, 73);
++            this.udAMCarrierCtrlAttack.Maximum = new decimal(new int[] {
++            100,
++            0,
++            0,
++            0});
++            this.udAMCarrierCtrlAttack.Minimum = new decimal(new int[] {
++            1,
++            0,
++            0,
++            0});
++            this.udAMCarrierCtrlAttack.Name = "udAMCarrierCtrlAttack";
++            this.udAMCarrierCtrlAttack.Size = new System.Drawing.Size(53, 20);
++            this.udAMCarrierCtrlAttack.TabIndex = 6;
++            this.udAMCarrierCtrlAttack.TinyStep = false;
++            this.toolTip1.SetToolTip(this.udAMCarrierCtrlAttack, "How fast the carrier reacts when audio rises (ms).");
++            this.udAMCarrierCtrlAttack.Value = new decimal(new int[] {
++            5,
++            0,
++            0,
++            0});
++            this.udAMCarrierCtrlAttack.ValueChanged += new System.EventHandler(this.udAMCarrierCtrlAttack_ValueChanged);
++            // 
++            // lblAMCarrierCtrlAttackUnit
++            // 
++            this.lblAMCarrierCtrlAttackUnit.AutoSize = true;
++            this.lblAMCarrierCtrlAttackUnit.Image = null;
++            this.lblAMCarrierCtrlAttackUnit.Location = new System.Drawing.Point(159, 75);
++            this.lblAMCarrierCtrlAttackUnit.Name = "lblAMCarrierCtrlAttackUnit";
++            this.lblAMCarrierCtrlAttackUnit.Size = new System.Drawing.Size(26, 13);
++            this.lblAMCarrierCtrlAttackUnit.TabIndex = 7;
++            this.lblAMCarrierCtrlAttackUnit.Text = "(ms)";
++            // 
++            // lblAMCarrierCtrlRelease
++            // 
++            this.lblAMCarrierCtrlRelease.AutoSize = true;
++            this.lblAMCarrierCtrlRelease.Image = null;
++            this.lblAMCarrierCtrlRelease.Location = new System.Drawing.Point(6, 101);
++            this.lblAMCarrierCtrlRelease.Name = "lblAMCarrierCtrlRelease";
++            this.lblAMCarrierCtrlRelease.Size = new System.Drawing.Size(49, 13);
++            this.lblAMCarrierCtrlRelease.TabIndex = 8;
++            this.lblAMCarrierCtrlRelease.Text = "Release:";
++            // 
++            // udAMCarrierCtrlRelease
++            // 
++            this.udAMCarrierCtrlRelease.Enabled = false;
++            this.udAMCarrierCtrlRelease.Increment = new decimal(new int[] {
++            10,
++            0,
++            0,
++            0});
++            this.udAMCarrierCtrlRelease.Location = new System.Drawing.Point(100, 99);
++            this.udAMCarrierCtrlRelease.Maximum = new decimal(new int[] {
++            2000,
++            0,
++            0,
++            0});
++            this.udAMCarrierCtrlRelease.Minimum = new decimal(new int[] {
++            20,
++            0,
++            0,
++            0});
++            this.udAMCarrierCtrlRelease.Name = "udAMCarrierCtrlRelease";
++            this.udAMCarrierCtrlRelease.Size = new System.Drawing.Size(53, 20);
++            this.udAMCarrierCtrlRelease.TabIndex = 9;
++            this.udAMCarrierCtrlRelease.TinyStep = false;
++            this.toolTip1.SetToolTip(this.udAMCarrierCtrlRelease, "How fast the carrier returns when audio falls (ms). Too short sounds like pumping.");
++            this.udAMCarrierCtrlRelease.Value = new decimal(new int[] {
++            300,
++            0,
++            0,
++            0});
++            this.udAMCarrierCtrlRelease.ValueChanged += new System.EventHandler(this.udAMCarrierCtrlRelease_ValueChanged);
++            // 
++            // lblAMCarrierCtrlReleaseUnit
++            // 
++            this.lblAMCarrierCtrlReleaseUnit.AutoSize = true;
++            this.lblAMCarrierCtrlReleaseUnit.Image = null;
++            this.lblAMCarrierCtrlReleaseUnit.Location = new System.Drawing.Point(159, 101);
++            this.lblAMCarrierCtrlReleaseUnit.Name = "lblAMCarrierCtrlReleaseUnit";
++            this.lblAMCarrierCtrlReleaseUnit.Size = new System.Drawing.Size(26, 13);
++            this.lblAMCarrierCtrlReleaseUnit.TabIndex = 10;
++            this.lblAMCarrierCtrlReleaseUnit.Text = "(ms)";
++            // VA2CST - AM carrier control - end
++            // VA2CST - AM asymmetry - begin
++            // 
++            // grpAMAsym
++            // 
++            this.grpAMAsym.Controls.Add(this.chkAMAsymEnable);
++            this.grpAMAsym.Controls.Add(this.lblAMAsymPosPeak);
++            this.grpAMAsym.Controls.Add(this.udAMAsymPosPeak);
++            this.grpAMAsym.Controls.Add(this.lblAMAsymPosPeakUnit);
++            this.grpAMAsym.Controls.Add(this.lblAMAsymNegLimit);
++            this.grpAMAsym.Controls.Add(this.udAMAsymNegLimit);
++            this.grpAMAsym.Controls.Add(this.lblAMAsymNegLimitUnit);
++            this.grpAMAsym.Location = new System.Drawing.Point(338, 262);
++            this.grpAMAsym.Name = "grpAMAsym";
++            this.grpAMAsym.Size = new System.Drawing.Size(201, 100);
++            this.grpAMAsym.TabIndex = 46;
++            this.grpAMAsym.TabStop = false;
++            this.grpAMAsym.Text = "AM Transmit Asymmetry";
++            // 
++            // chkAMAsymEnable
++            // 
++            this.chkAMAsymEnable.AutoSize = true;
++            this.chkAMAsymEnable.Image = null;
++            this.chkAMAsymEnable.Location = new System.Drawing.Point(9, 20);
++            this.chkAMAsymEnable.Name = "chkAMAsymEnable";
++            this.chkAMAsymEnable.Size = new System.Drawing.Size(65, 17);
++            this.chkAMAsymEnable.TabIndex = 0;
++            this.chkAMAsymEnable.Text = "Enable";
++            this.toolTip1.SetToolTip(this.chkAMAsymEnable, "Asymmetric AM: positive peaks above 100%, negative peaks limited. Lower the AM Carrier Level to keep headroom.");
++            this.chkAMAsymEnable.CheckedChanged += new System.EventHandler(this.chkAMAsymEnable_CheckedChanged);
++            // 
++            // lblAMAsymPosPeak
++            // 
++            this.lblAMAsymPosPeak.AutoSize = true;
++            this.lblAMAsymPosPeak.Image = null;
++            this.lblAMAsymPosPeak.Location = new System.Drawing.Point(6, 47);
++            this.lblAMAsymPosPeak.Name = "lblAMAsymPosPeak";
++            this.lblAMAsymPosPeak.Size = new System.Drawing.Size(74, 13);
++            this.lblAMAsymPosPeak.TabIndex = 1;
++            this.lblAMAsymPosPeak.Text = "Positive peak:";
++            // 
++            // udAMAsymPosPeak
++            // 
++            this.udAMAsymPosPeak.Enabled = false;
++            this.udAMAsymPosPeak.Increment = new decimal(new int[] {
++            5,
++            0,
++            0,
++            0});
++            this.udAMAsymPosPeak.Location = new System.Drawing.Point(100, 45);
++            this.udAMAsymPosPeak.Maximum = new decimal(new int[] {
++            300,
++            0,
++            0,
++            0});
++            this.udAMAsymPosPeak.Minimum = new decimal(new int[] {
++            100,
++            0,
++            0,
++            0});
++            this.udAMAsymPosPeak.Name = "udAMAsymPosPeak";
++            this.udAMAsymPosPeak.Size = new System.Drawing.Size(53, 20);
++            this.udAMAsymPosPeak.TabIndex = 2;
++            this.udAMAsymPosPeak.TinyStep = false;
++            this.toolTip1.SetToolTip(this.udAMAsymPosPeak, "Maximum positive modulation in percent (150 = 150%)");
++            this.udAMAsymPosPeak.Value = new decimal(new int[] {
++            150,
++            0,
++            0,
++            0});
++            this.udAMAsymPosPeak.ValueChanged += new System.EventHandler(this.udAMAsymPosPeak_ValueChanged);
++            // 
++            // lblAMAsymPosPeakUnit
++            // 
++            this.lblAMAsymPosPeakUnit.AutoSize = true;
++            this.lblAMAsymPosPeakUnit.Image = null;
++            this.lblAMAsymPosPeakUnit.Location = new System.Drawing.Point(159, 47);
++            this.lblAMAsymPosPeakUnit.Name = "lblAMAsymPosPeakUnit";
++            this.lblAMAsymPosPeakUnit.Size = new System.Drawing.Size(21, 13);
++            this.lblAMAsymPosPeakUnit.TabIndex = 3;
++            this.lblAMAsymPosPeakUnit.Text = "(%)";
++            // 
++            // lblAMAsymNegLimit
++            // 
++            this.lblAMAsymNegLimit.AutoSize = true;
++            this.lblAMAsymNegLimit.Image = null;
++            this.lblAMAsymNegLimit.Location = new System.Drawing.Point(6, 73);
++            this.lblAMAsymNegLimit.Name = "lblAMAsymNegLimit";
++            this.lblAMAsymNegLimit.Size = new System.Drawing.Size(77, 13);
++            this.lblAMAsymNegLimit.TabIndex = 4;
++            this.lblAMAsymNegLimit.Text = "Negative limit:";
++            // 
++            // udAMAsymNegLimit
++            // 
++            this.udAMAsymNegLimit.Enabled = false;
++            this.udAMAsymNegLimit.Increment = new decimal(new int[] {
++            1,
++            0,
++            0,
++            0});
++            this.udAMAsymNegLimit.Location = new System.Drawing.Point(100, 71);
++            this.udAMAsymNegLimit.Maximum = new decimal(new int[] {
++            100,
++            0,
++            0,
++            0});
++            this.udAMAsymNegLimit.Minimum = new decimal(new int[] {
++            50,
++            0,
++            0,
++            0});
++            this.udAMAsymNegLimit.Name = "udAMAsymNegLimit";
++            this.udAMAsymNegLimit.Size = new System.Drawing.Size(53, 20);
++            this.udAMAsymNegLimit.TabIndex = 5;
++            this.udAMAsymNegLimit.TinyStep = false;
++            this.toolTip1.SetToolTip(this.udAMAsymNegLimit, "Maximum negative modulation in percent (95 = 95%). Keep below 100 to avoid carrier pinch-off.");
++            this.udAMAsymNegLimit.Value = new decimal(new int[] {
++            95,
++            0,
++            0,
++            0});
++            this.udAMAsymNegLimit.ValueChanged += new System.EventHandler(this.udAMAsymNegLimit_ValueChanged);
++            // 
++            // lblAMAsymNegLimitUnit
++            // 
++            this.lblAMAsymNegLimitUnit.AutoSize = true;
++            this.lblAMAsymNegLimitUnit.Image = null;
++            this.lblAMAsymNegLimitUnit.Location = new System.Drawing.Point(159, 73);
++            this.lblAMAsymNegLimitUnit.Name = "lblAMAsymNegLimitUnit";
++            this.lblAMAsymNegLimitUnit.Size = new System.Drawing.Size(21, 13);
++            this.lblAMAsymNegLimitUnit.TabIndex = 6;
++            this.lblAMAsymNegLimitUnit.Text = "(%)";
++            // VA2CST - AM asymmetry - end
+             // 
+             // grpAMTX
+             // 
+@@ -40557,13 +40933,14 @@
+             this.grpAMSAM.Controls.Add(this.pnlDCBlockPos_rx1);
+             this.grpAMSAM.Controls.Add(this.chkCBlock);
+             this.grpAMSAM.Controls.Add(this.chkLevelFades);
++            this.grpAMSAM.Controls.Add(this.chkIndepSBFilters); // VA2CST - independent sideband filters
+             this.grpAMSAM.Controls.Add(this.grpAMSBSEL);
+             this.grpAMSAM.Location = new System.Drawing.Point(8, 8);
+             this.grpAMSAM.Name = "grpAMSAM";
+             this.grpAMSAM.Size = new System.Drawing.Size(324, 121);
+             this.grpAMSAM.TabIndex = 42;
+             this.grpAMSAM.TabStop = false;
+-            this.grpAMSAM.Text = "RX1 - AM / SAM Demodulation";
++            this.grpAMSAM.Text = "RX1 - AM / SAM / DSB Demodulation"; // VA2CST - was "RX1 - AM / SAM Demodulation"
+             // 
+             // pnlDCBlockPos_rx1
+             // 
+@@ -40632,18 +41009,34 @@
+             this.toolTip1.SetToolTip(this.chkLevelFades, "Insert stable carrier to replace fading carrier");
+             this.chkLevelFades.UseVisualStyleBackColor = true;
+             this.chkLevelFades.CheckedChanged += new System.EventHandler(this.chkLevelFades_CheckedChanged);
++            // VA2CST - independent sideband filters - begin
++            // 
++            // chkIndepSBFilters
++            // 
++            this.chkIndepSBFilters.AutoSize = true;
++            this.chkIndepSBFilters.Image = null;
++            this.chkIndepSBFilters.Location = new System.Drawing.Point(130, 21);
++            this.chkIndepSBFilters.Name = "chkIndepSBFilters";
++            this.chkIndepSBFilters.Size = new System.Drawing.Size(180, 17);
++            this.chkIndepSBFilters.TabIndex = 10;
++            this.chkIndepSBFilters.Text = "Independent filters (SAM/DSB)";
++            this.toolTip1.SetToolTip(this.chkIndepSBFilters, "SAM and DSB: drag each filter edge on its own (no SHIFT needed); SHIFT + drag keeps the filter symmetric.\r\nUnchecked (Thetis default): SHIFT + drag detaches the edges in AM, SAM and DSB.\r\nNote: in AM (envelope detector) an asymmetric filter can add distortion; SAM is better for that.");
++            this.chkIndepSBFilters.UseVisualStyleBackColor = true;
++            this.chkIndepSBFilters.CheckedChanged += new System.EventHandler(this.chkIndepSBFilters_CheckedChanged);
++            // VA2CST - independent sideband filters - end
+             // 
+             // grpAMSBSEL
+             // 
++            this.grpAMSBSEL.Controls.Add(this.radStereo); // VA2CST - SAM stereo
+             this.grpAMSBSEL.Controls.Add(this.radUSB);
+             this.grpAMSBSEL.Controls.Add(this.radLSB);
+             this.grpAMSBSEL.Controls.Add(this.radLSBUSB);
+             this.grpAMSBSEL.Location = new System.Drawing.Point(6, 70);
+             this.grpAMSBSEL.Name = "grpAMSBSEL";
+-            this.grpAMSBSEL.Size = new System.Drawing.Size(228, 40);
++            this.grpAMSBSEL.Size = new System.Drawing.Size(300, 40); // VA2CST - SAM stereo: was 228
+             this.grpAMSBSEL.TabIndex = 0;
+             this.grpAMSBSEL.TabStop = false;
+-            this.grpAMSBSEL.Text = "Sideband Select (SAM ONLY)";
++            this.grpAMSBSEL.Text = "Sideband Select (SAM/DSB)"; // VA2CST - DSB/ISB: was "(SAM ONLY)"
+             // 
+             // radUSB
+             // 
+@@ -40656,6 +41049,21 @@
+             this.radUSB.Text = "USB";
+             this.radUSB.UseVisualStyleBackColor = true;
+             this.radUSB.CheckedChanged += new System.EventHandler(this.radUSB_CheckedChanged);
++            // VA2CST - SAM stereo - begin
++            // 
++            // radStereo
++            // 
++            this.radStereo.AutoSize = true;
++            this.radStereo.Image = null;
++            this.radStereo.Location = new System.Drawing.Point(232, 17);
++            this.radStereo.Name = "radStereo";
++            this.radStereo.Size = new System.Drawing.Size(56, 17);
++            this.radStereo.TabIndex = 3;
++            this.radStereo.Text = "Stereo";
++            this.toolTip1.SetToolTip(this.radStereo, "Stereo: LSB in the left ear, USB in the right ear.\r\nSAM -> SAS (synchronous AM stereo, as on the KiwiSDR).\r\nDSB -> ISB (independent sideband: each sideband demodulated on its own, no carrier needed,\r\nso no wobble when the other station is a few Hz off frequency).\r\nIn DSB, LSB or USB alone also removes the wobble (one sideband only).\r\nWhile NR, NR2, NR3, NR4, ANF or SNB is on, audio is mono (normal SAM or DSB);\r\nstereo returns when they are turned off.");
++            this.radStereo.UseVisualStyleBackColor = true;
++            this.radStereo.CheckedChanged += new System.EventHandler(this.radStereo_CheckedChanged);
++            // VA2CST - SAM stereo - end
+             // 
+             // radLSB
+             // 
+@@ -40688,13 +41096,14 @@
+             this.grpRX2AMSAM.Controls.Add(this.panelTS9);
+             this.grpRX2AMSAM.Controls.Add(this.chkRX2CBlock);
+             this.grpRX2AMSAM.Controls.Add(this.chkRX2LevelFades);
++            this.grpRX2AMSAM.Controls.Add(this.chkRX2IndepSBFilters); // VA2CST - independent sideband filters
+             this.grpRX2AMSAM.Controls.Add(this.grpRX2AMSBSEL);
+             this.grpRX2AMSAM.Location = new System.Drawing.Point(8, 135);
+             this.grpRX2AMSAM.Name = "grpRX2AMSAM";
+             this.grpRX2AMSAM.Size = new System.Drawing.Size(324, 121);
+             this.grpRX2AMSAM.TabIndex = 41;
+             this.grpRX2AMSAM.TabStop = false;
+-            this.grpRX2AMSAM.Text = "RX2 - AM / SAM Demodulation";
++            this.grpRX2AMSAM.Text = "RX2 - AM / SAM / DSB Demodulation"; // VA2CST - was "RX2 - AM / SAM Demodulation"
+             // 
+             // panelTS9
+             // 
+@@ -40763,18 +41172,34 @@
+             this.toolTip1.SetToolTip(this.chkRX2LevelFades, "Insert stable carrier to replace fading carrier");
+             this.chkRX2LevelFades.UseVisualStyleBackColor = true;
+             this.chkRX2LevelFades.CheckedChanged += new System.EventHandler(this.chkRX2LevelFades_CheckedChanged);
++            // VA2CST - independent sideband filters - begin
++            // 
++            // chkRX2IndepSBFilters
++            // 
++            this.chkRX2IndepSBFilters.AutoSize = true;
++            this.chkRX2IndepSBFilters.Image = null;
++            this.chkRX2IndepSBFilters.Location = new System.Drawing.Point(130, 21);
++            this.chkRX2IndepSBFilters.Name = "chkRX2IndepSBFilters";
++            this.chkRX2IndepSBFilters.Size = new System.Drawing.Size(180, 17);
++            this.chkRX2IndepSBFilters.TabIndex = 10;
++            this.chkRX2IndepSBFilters.Text = "Independent filters (SAM/DSB)";
++            this.toolTip1.SetToolTip(this.chkRX2IndepSBFilters, "SAM and DSB: drag each filter edge on its own (no SHIFT needed); SHIFT + drag keeps the filter symmetric.\r\nUnchecked (Thetis default): SHIFT + drag detaches the edges in AM, SAM and DSB.\r\nNote: in AM (envelope detector) an asymmetric filter can add distortion; SAM is better for that.");
++            this.chkRX2IndepSBFilters.UseVisualStyleBackColor = true;
++            this.chkRX2IndepSBFilters.CheckedChanged += new System.EventHandler(this.chkRX2IndepSBFilters_CheckedChanged);
++            // VA2CST - independent sideband filters - end
+             // 
+             // grpRX2AMSBSEL
+             // 
++            this.grpRX2AMSBSEL.Controls.Add(this.radRX2Stereo); // VA2CST - SAM stereo
+             this.grpRX2AMSBSEL.Controls.Add(this.radRX2USB);
+             this.grpRX2AMSBSEL.Controls.Add(this.radRX2LSB);
+             this.grpRX2AMSBSEL.Controls.Add(this.radRX2LSBUSB);
+             this.grpRX2AMSBSEL.Location = new System.Drawing.Point(6, 70);
+             this.grpRX2AMSBSEL.Name = "grpRX2AMSBSEL";
+-            this.grpRX2AMSBSEL.Size = new System.Drawing.Size(228, 40);
++            this.grpRX2AMSBSEL.Size = new System.Drawing.Size(300, 40); // VA2CST - SAM stereo: was 228
+             this.grpRX2AMSBSEL.TabIndex = 0;
+             this.grpRX2AMSBSEL.TabStop = false;
+-            this.grpRX2AMSBSEL.Text = "Sideband Select (SAM ONLY)";
++            this.grpRX2AMSBSEL.Text = "Sideband Select (SAM/DSB)"; // VA2CST - DSB/ISB: was "(SAM ONLY)"
+             // 
+             // radRX2USB
+             // 
+@@ -40787,6 +41212,21 @@
+             this.radRX2USB.Text = "USB";
+             this.radRX2USB.UseVisualStyleBackColor = true;
+             this.radRX2USB.CheckedChanged += new System.EventHandler(this.radRX2USB_CheckedChanged);
++            // VA2CST - SAM stereo - begin
++            // 
++            // radRX2Stereo
++            // 
++            this.radRX2Stereo.AutoSize = true;
++            this.radRX2Stereo.Image = null;
++            this.radRX2Stereo.Location = new System.Drawing.Point(232, 17);
++            this.radRX2Stereo.Name = "radRX2Stereo";
++            this.radRX2Stereo.Size = new System.Drawing.Size(56, 17);
++            this.radRX2Stereo.TabIndex = 3;
++            this.radRX2Stereo.Text = "Stereo";
++            this.toolTip1.SetToolTip(this.radRX2Stereo, "Stereo: LSB in the left ear, USB in the right ear.\r\nSAM -> SAS (synchronous AM stereo, as on the KiwiSDR).\r\nDSB -> ISB (independent sideband: each sideband demodulated on its own, no carrier needed,\r\nso no wobble when the other station is a few Hz off frequency).\r\nIn DSB, LSB or USB alone also removes the wobble (one sideband only).\r\nWhile NR, NR2, NR3, NR4, ANF or SNB is on, audio is mono (normal SAM or DSB);\r\nstereo returns when they are turned off.");
++            this.radRX2Stereo.UseVisualStyleBackColor = true;
++            this.radRX2Stereo.CheckedChanged += new System.EventHandler(this.radRX2Stereo_CheckedChanged);
++            // VA2CST - SAM stereo - end
+             // 
+             // radRX2LSB
+             // 
+@@ -47877,11 +48317,17 @@
+             // grpTXMonitor
+             // 
+             this.grpTXMonitor.Controls.Add(this.chkIgnoreMasterAFChangeForMonitor);
++            // VA2CST - Monitor mono - begin
++            this.grpTXMonitor.Controls.Add(this.chkMonitorMono);
++            this.grpTXMonitor.Controls.Add(this.chkMonitorPrePS);
++            // VA2CST - Monitor mono - end
+             this.grpTXMonitor.Controls.Add(this.lblTXAF);
+             this.grpTXMonitor.Controls.Add(this.udTXAF);
+             this.grpTXMonitor.Location = new System.Drawing.Point(375, 8);
+             this.grpTXMonitor.Name = "grpTXMonitor";
+-            this.grpTXMonitor.Size = new System.Drawing.Size(180, 75);
++            // VA2CST - Monitor mono - begin (was Size(180, 75))
++            this.grpTXMonitor.Size = new System.Drawing.Size(180, 80);
++            // VA2CST - Monitor mono - end
+             this.grpTXMonitor.TabIndex = 51;
+             this.grpTXMonitor.TabStop = false;
+             this.grpTXMonitor.Text = "Monitor";
+@@ -47890,7 +48336,9 @@
+             // 
+             this.chkIgnoreMasterAFChangeForMonitor.AutoSize = true;
+             this.chkIgnoreMasterAFChangeForMonitor.Image = null;
+-            this.chkIgnoreMasterAFChangeForMonitor.Location = new System.Drawing.Point(11, 51);
++            // VA2CST - Monitor mono - begin (was Point(11, 51))
++            this.chkIgnoreMasterAFChangeForMonitor.Location = new System.Drawing.Point(11, 43);
++            // VA2CST - Monitor mono - end
+             this.chkIgnoreMasterAFChangeForMonitor.Name = "chkIgnoreMasterAFChangeForMonitor";
+             this.chkIgnoreMasterAFChangeForMonitor.Size = new System.Drawing.Size(147, 17);
+             this.chkIgnoreMasterAFChangeForMonitor.TabIndex = 6;
+@@ -47898,6 +48346,38 @@
+             this.toolTip1.SetToolTip(this.chkIgnoreMasterAFChangeForMonitor, "Changes made to MasterAF when in MOX are not applied to TX AF");
+             this.chkIgnoreMasterAFChangeForMonitor.UseVisualStyleBackColor = true;
+             this.chkIgnoreMasterAFChangeForMonitor.CheckedChanged += new System.EventHandler(this.chkIgnoreMasterAFChangeForMonitor_CheckedChanged);
++            // VA2CST - Monitor mono - begin
++            // 
++            // chkMonitorMono
++            // 
++            this.chkMonitorMono.AutoSize = true;
++            this.chkMonitorMono.Checked = true;
++            this.chkMonitorMono.CheckState = System.Windows.Forms.CheckState.Checked;
++            this.chkMonitorMono.Image = null;
++            this.chkMonitorMono.Location = new System.Drawing.Point(11, 60);
++            this.chkMonitorMono.Name = "chkMonitorMono";
++            this.chkMonitorMono.Size = new System.Drawing.Size(90, 17);
++            this.chkMonitorMono.TabIndex = 7;
++            this.chkMonitorMono.Text = "Mono (I only)";
++            this.toolTip1.SetToolTip(this.chkMonitorMono, "Checked: monitor audio is the I channel on both ears. Unchecked: original I/Q stereo monitor.");
++            this.chkMonitorMono.UseVisualStyleBackColor = true;
++            this.chkMonitorMono.CheckedChanged += new System.EventHandler(this.chkMonitorMono_CheckedChanged);
++            // 
++            // chkMonitorPrePS
++            // 
++            this.chkMonitorPrePS.AutoSize = true;
++            this.chkMonitorPrePS.Checked = true;
++            this.chkMonitorPrePS.CheckState = System.Windows.Forms.CheckState.Checked;
++            this.chkMonitorPrePS.Image = null;
++            this.chkMonitorPrePS.Location = new System.Drawing.Point(106, 60);
++            this.chkMonitorPrePS.Name = "chkMonitorPrePS";
++            this.chkMonitorPrePS.Size = new System.Drawing.Size(60, 17);
++            this.chkMonitorPrePS.TabIndex = 8;
++            this.chkMonitorPrePS.Text = "Pre-PS";
++            this.toolTip1.SetToolTip(this.chkMonitorPrePS, "Checked: monitor is taken before the PureSignal correction (TX signal unchanged). Unchecked: original monitor after PS.");
++            this.chkMonitorPrePS.UseVisualStyleBackColor = true;
++            this.chkMonitorPrePS.CheckedChanged += new System.EventHandler(this.chkMonitorPrePS_CheckedChanged);
++            // VA2CST - Monitor mono - end
+             // 
+             // lblTXAF
+             // 
+@@ -72612,6 +73092,19 @@
+             ((System.ComponentModel.ISupportInitialize)(this.udVSQLMuteTimeConstant)).EndInit();
+             this.grpAMTX.ResumeLayout(false);
+             this.grpAMTX.PerformLayout();
++            // VA2CST - AM asymmetry - begin
++            ((System.ComponentModel.ISupportInitialize)(this.udAMAsymPosPeak)).EndInit();
++            ((System.ComponentModel.ISupportInitialize)(this.udAMAsymNegLimit)).EndInit();
++            this.grpAMAsym.ResumeLayout(false);
++            this.grpAMAsym.PerformLayout();
++            // VA2CST - AM asymmetry - end
++            // VA2CST - AM carrier control - begin
++            ((System.ComponentModel.ISupportInitialize)(this.udAMCarrierCtrlDepth)).EndInit();
++            ((System.ComponentModel.ISupportInitialize)(this.udAMCarrierCtrlAttack)).EndInit();
++            ((System.ComponentModel.ISupportInitialize)(this.udAMCarrierCtrlRelease)).EndInit();
++            this.grpAMCarrierCtrl.ResumeLayout(false);
++            this.grpAMCarrierCtrl.PerformLayout();
++            // VA2CST - AM carrier control - end
+             this.grpAMSQMaxTail.ResumeLayout(false);
+             this.grpAMSQMaxTail.PerformLayout();
+             ((System.ComponentModel.ISupportInitialize)(this.udRXAMSQMaxTail)).EndInit();
+@@ -74606,6 +75099,8 @@
+         private System.Windows.Forms.TabPage tpDSPAMSAM;
+         private System.Windows.Forms.GroupBoxTS grpAMSAM;
+         private System.Windows.Forms.CheckBoxTS chkLevelFades;
++        private System.Windows.Forms.CheckBoxTS chkIndepSBFilters; // VA2CST - independent sideband filters
++        private System.Windows.Forms.CheckBoxTS chkRX2IndepSBFilters; // VA2CST - independent sideband filters
+         private System.Windows.Forms.GroupBoxTS grpAMSBSEL;
+         private System.Windows.Forms.RadioButtonTS radUSB;
+         private System.Windows.Forms.RadioButtonTS radLSB;
+@@ -74614,6 +75109,8 @@
+         private System.Windows.Forms.CheckBoxTS chkRX2LevelFades;
+         private System.Windows.Forms.GroupBoxTS grpRX2AMSBSEL;
+         private System.Windows.Forms.RadioButtonTS radRX2USB;
++        private System.Windows.Forms.RadioButtonTS radStereo; // VA2CST - SAM stereo
++        private System.Windows.Forms.RadioButtonTS radRX2Stereo; // VA2CST - SAM stereo
+         private System.Windows.Forms.RadioButtonTS radRX2LSB;
+         private System.Windows.Forms.RadioButtonTS radRX2LSBUSB;
+         private System.Windows.Forms.PanelTS panelAutoPACalibrate;
+@@ -75522,6 +76019,30 @@
+         private TrackBarTS tbCFC2;
+         private CheckBoxTS chkEnableXVTRHF;
+         private System.Windows.Forms.GroupBoxTS grpAMTX;
++        // VA2CST - AM asymmetry - begin
++        private System.Windows.Forms.GroupBoxTS grpAMAsym;
++        private System.Windows.Forms.CheckBoxTS chkAMAsymEnable;
++        private System.Windows.Forms.LabelTS lblAMAsymPosPeak;
++        private System.Windows.Forms.NumericUpDownTS udAMAsymPosPeak;
++        private System.Windows.Forms.LabelTS lblAMAsymPosPeakUnit;
++        private System.Windows.Forms.LabelTS lblAMAsymNegLimit;
++        private System.Windows.Forms.NumericUpDownTS udAMAsymNegLimit;
++        private System.Windows.Forms.LabelTS lblAMAsymNegLimitUnit;
++        // VA2CST - AM asymmetry - end
++        // VA2CST - AM carrier control - begin
++        private System.Windows.Forms.GroupBoxTS grpAMCarrierCtrl;
++        private System.Windows.Forms.LabelTS lblAMCarrierCtrlMode;
++        private System.Windows.Forms.ComboBoxTS comboAMCarrierCtrlMode;
++        private System.Windows.Forms.LabelTS lblAMCarrierCtrlDepth;
++        private System.Windows.Forms.NumericUpDownTS udAMCarrierCtrlDepth;
++        private System.Windows.Forms.LabelTS lblAMCarrierCtrlDepthUnit;
++        private System.Windows.Forms.LabelTS lblAMCarrierCtrlAttack;
++        private System.Windows.Forms.NumericUpDownTS udAMCarrierCtrlAttack;
++        private System.Windows.Forms.LabelTS lblAMCarrierCtrlAttackUnit;
++        private System.Windows.Forms.LabelTS lblAMCarrierCtrlRelease;
++        private System.Windows.Forms.NumericUpDownTS udAMCarrierCtrlRelease;
++        private System.Windows.Forms.LabelTS lblAMCarrierCtrlReleaseUnit;
++        // VA2CST - AM carrier control - end
+         private System.Windows.Forms.RadioButtonTS radTXUSB;
+         private System.Windows.Forms.RadioButtonTS radTXLSB;
+         private System.Windows.Forms.RadioButtonTS radTXDSB;
+@@ -76403,6 +76924,10 @@
+         private TabPage tpAudioOptions;
+         private CheckBoxTS chkAFSlidersMute;
+         private CheckBoxTS chkIgnoreMasterAFChangeForMonitor;
++        // VA2CST - Monitor mono - begin
++        private CheckBoxTS chkMonitorMono;
++        private CheckBoxTS chkMonitorPrePS;
++        // VA2CST - Monitor mono - end
+         private CheckBoxTS chkShowMHzOnCursor;
+         private CheckBoxTS chkLimitFilterEdgesToSidebands;
+         private NumericUpDownTS udDisplayDecimation;
+diff --git a/Project Files/Source/wdsp/RXA.c b/Project Files/Source/wdsp/RXA.c
+index 55feac8..bd526e2 100644
+--- a/Project Files/Source/wdsp/RXA.c	
++++ b/Project Files/Source/wdsp/RXA.c	
+@@ -647,6 +647,13 @@ void xrxa (int channel)
+ 	xsender (rxa[channel].sender.p);
+ 	xamsqcap (rxa[channel].amsq.p);
+ 	xbpsnbaout (rxa[channel].bpsnba.p, 0);
++	// VA2CST - SAM stereo - begin
++	// NR, NR2, NR3, NR4, ANF and SNB process a single channel: while any of them is on,
++	// the SAM stereo demodulator outputs normal SAM (LSB+USB, mono). Checked every block.
++	rxa[channel].amd.p->nr_mono =
++		(rxa[channel].anf.p->run  || rxa[channel].anr.p->run  || rxa[channel].emnr.p->run ||
++		 rxa[channel].rnnr.p->run || rxa[channel].sbnr.p->run || rxa[channel].snba.p->run) ? 1 : 0;
++	// VA2CST - SAM stereo - end
+ 	xamd (rxa[channel].amd.p);
+ 	xfmd (rxa[channel].fmd.p);
+ 	xfmsq (rxa[channel].fmsq.p);
+@@ -677,6 +684,12 @@ void xrxa (int channel)
+ 	xspeak (rxa[channel].speak.p);
+ 	xmpeak (rxa[channel].mpeak.p);
+ 	xssql (rxa[channel].ssql.p);
++	// VA2CST - SAM stereo - begin
++	// Stereo output only in SAM with the stereo option and no single-channel noise reducer on.
++	rxa[channel].panel.p->amd_stereo =
++		(rxa[channel].amd.p->run && (rxa[channel].amd.p->mode >= 1) && rxa[channel].amd.p->stereo &&	// VA2CST - DSB/ISB: SAM or DSB
++		 !rxa[channel].amd.p->nr_mono) ? 1 : 0;
++	// VA2CST - SAM stereo - end
+ 	xpanel (rxa[channel].panel.p);
+ 	xamsq (rxa[channel].amsq.p);
+ 	xresample (rxa[channel].rsmpout.p);
+@@ -850,7 +863,8 @@ void SetRXAMode (int channel, int mode)
+ {
+ 	if (rxa[channel].mode != mode)
+ 	{
+-		int amd_run = (mode == RXA_AM) || (mode == RXA_SAM);
++		int amd_run = (mode == RXA_AM) || (mode == RXA_SAM) ||
++			((mode == RXA_DSB) && ((rxa[channel].amd.p->sbmode != 0) || rxa[channel].amd.p->stereo));	// VA2CST - DSB/ISB
+ 		RXAbpsnbaCheck (channel, mode, rxa[channel].ndb.p->master_run);
+ 
+ 		RXAbp1Check (channel, amd_run, rxa[channel].snba.p->run, rxa[channel].emnr.p->run,
+@@ -873,7 +887,9 @@ void SetRXAMode (int channel, int mode)
+ 			rxa[channel].amd.p->mode = 1;
+ 			break;
+ 		case RXA_DSB:
+-		
++			// VA2CST - DSB/ISB: demodulator (mode 2, no PLL) only for LSB, USB or Stereo (ISB)
++			rxa[channel].amd.p->mode = 2;
++			rxa[channel].amd.p->run  = ((rxa[channel].amd.p->sbmode != 0) || rxa[channel].amd.p->stereo) ? 1 : 0;
+ 			break;
+ 		case RXA_FM:
+ 			rxa[channel].fmd.p->run  = 1;
+@@ -885,6 +901,7 @@ void SetRXAMode (int channel, int mode)
+ 		}
+ 		RXAbp1Set (channel);
+ 		RXAbpsnbaSet (channel);							// update variables
++		RXAAMDStereoUpdatePanel (channel);				// VA2CST - SAM stereo
+ 		LeaveCriticalSection (&ch[channel].csDSP);
+ 	}
+ }
+@@ -1034,6 +1051,18 @@ void RXAbpsnbaSet (int channel)
+ PORT
+ void RXASetPassband (int channel, double f_low, double f_high)
+ {
++	// VA2CST - SAM independent sidebands - begin
++	// bp1 filters the demodulated (baseband audio) signal. In AM/SAM it must stay symmetric,
++	// otherwise an asymmetric passband would distort the audio and mix left/right in stereo.
++	// Sideband selection is done before the demodulator by nbp0, which accepts asymmetric edges.
++	// Stock Thetis always sends symmetric edges in AM/SAM, so this changes nothing there.
++	if (rxa[channel].amd.p->run)
++	{
++		double bw = max (fabs (f_low), fabs (f_high));
++		SetRXABandpassFreqs		(channel, -bw, +bw);
++	}
++	else
++	// VA2CST - SAM independent sidebands - end
+ 	SetRXABandpassFreqs			(channel, f_low, f_high);
+ 	SetRXASNBAOutputBandwidth	(channel, f_low, f_high);
+ 	RXANBPSetFreqs				(channel, f_low, f_high);
+diff --git a/Project Files/Source/wdsp/TXA.c b/Project Files/Source/wdsp/TXA.c
+index 5c1a406..e1608cf 100644
+--- a/Project Files/Source/wdsp/TXA.c	
++++ b/Project Files/Source/wdsp/TXA.c	
+@@ -28,8 +28,214 @@ warren@wpratt.com
+ 
+ struct _txa txa[MAX_CHANNELS];
+ 
++// VA2CST - Pre-PureSignal monitor tap - begin
++// A copy of the TX signal is taken just before the PureSignal correction (iqc) and
++// resampled to the output rate. It is written into a shadow of the WDSP output ring
++// (iobuffs r2) at the same index as the real output, and read back in fexchange0 with
++// the same down-slew gains. The monitor copy therefore has exactly the same latency
++// and the same TX->RX ramp as the signal sent to the radio. The TX signal is untouched.
++typedef struct _txa_premon
++{
++	volatile long run;
++	int inited;
++	CRITICAL_SECTION cs;
++	int dsp_size, dsp_rate, out_rate;
++	double* buff;				// copy of midbuff before iqc (dsp_size complex)
++	double* rsout;				// resampled copy (output rate)
++	RESAMPLE rs;
++	double* last;				// last block produced by premon_capture
++	int last_n;
++	double* r2m;				// shadow of the iobuffs output ring
++	int r2m_size;
++	double* monout;				// monitor block produced by the last fexchange0
++	int monout_size, mon_n, mon_valid;
++	double* gain;				// down-slew gains computed in fexchange0
++	int gain_size;
++} TXA_PREMON;
++
++static TXA_PREMON txa_premon[MAX_CHANNELS];
++
++static void premon_free_buffers (TXA_PREMON* m)
++{
++	if (m->rs)    { destroy_resample (m->rs); m->rs = 0; }
++	if (m->buff)  { _aligned_free (m->buff);  m->buff = 0; }
++	if (m->rsout) { _aligned_free (m->rsout); m->rsout = 0; }
++	m->last = 0;
++	m->last_n = 0;
++	m->dsp_size = m->dsp_rate = m->out_rate = 0;
++}
++
++static void premon_init (int channel)
++{
++	TXA_PREMON* m = &txa_premon[channel];
++	if (m->inited) return;
++	memset (m, 0, sizeof (TXA_PREMON));
++	InitializeCriticalSectionAndSpinCount (&m->cs, 2500);
++	m->inited = 1;
++}
++
++static void premon_destroy (int channel)
++{
++	TXA_PREMON* m = &txa_premon[channel];
++	if (!m->inited) return;
++	EnterCriticalSection (&m->cs);
++	m->inited = 0;
++	premon_free_buffers (m);
++	if (m->r2m)    { _aligned_free (m->r2m);    m->r2m = 0; }
++	if (m->monout) { _aligned_free (m->monout); m->monout = 0; }
++	if (m->gain)   { _aligned_free (m->gain);   m->gain = 0; }
++	LeaveCriticalSection (&m->cs);
++	DeleteCriticalSection (&m->cs);
++}
++
++static void premon_flush (int channel)
++{
++	TXA_PREMON* m = &txa_premon[channel];
++	if (!m->inited) return;
++	EnterCriticalSection (&m->cs);
++	if (m->rs) flush_resample (m->rs);
++	if (m->r2m) memset (m->r2m, 0, m->r2m_size * sizeof (complex));
++	m->last_n = 0;
++	m->mon_valid = 0;
++	LeaveCriticalSection (&m->cs);
++}
++
++// called in xtxa, just before xiqc (DSP thread)
++static void premon_capture (int channel)
++{
++	TXA_PREMON* m = &txa_premon[channel];
++	int n, size, rate, orate;
++	if (!m->inited || !_InterlockedOr (&m->run, 0)) return;
++	size  = ch[channel].dsp_size;
++	rate  = ch[channel].dsp_rate;
++	orate = ch[channel].out_rate;
++	if (size <= 0 || rate <= 0 || orate <= 0) return;
++	EnterCriticalSection (&m->cs);
++	if (size != m->dsp_size || rate != m->dsp_rate || orate != m->out_rate || !m->buff)
++	{
++		premon_free_buffers (m);
++		m->buff  = (double *) malloc0 (size * sizeof (complex));
++		m->rsout = (double *) malloc0 (((int)((double)size * orate / rate) + 64) * sizeof (complex));
++		if (rate != orate)
++			m->rs = create_resample (1, size, m->buff, m->rsout, rate, orate, 0.0, 0, 0.980);
++		m->dsp_size = size;
++		m->dsp_rate = rate;
++		m->out_rate = orate;
++	}
++	memcpy (m->buff, txa[channel].midbuff, size * sizeof (complex));
++	if (m->rs) { n = xresample (m->rs); m->last = m->rsout; }
++	else       { n = size;              m->last = m->buff;  }
++	m->last_n = n;
++	LeaveCriticalSection (&m->cs);
++}
++
++// called in wdspmain right after dexchange (DSP thread): idx is the r2 index dexchange wrote to
++void premon_to_r2 (int channel, int idx, int insize, int ringsize)
++{
++	TXA_PREMON* m = &txa_premon[channel];
++	if (!m->inited || !_InterlockedOr (&m->run, 0)) return;
++	EnterCriticalSection (&m->cs);
++	if (m->r2m_size != ringsize || !m->r2m)
++	{
++		if (m->r2m) _aligned_free (m->r2m);
++		m->r2m = (double *) malloc0 (ringsize * sizeof (complex));
++		m->r2m_size = ringsize;
++	}
++	if (idx >= 0 && idx + insize <= ringsize)
++	{
++		if (m->last && m->last_n == insize)
++			memcpy (m->r2m + 2 * idx, m->last, insize * sizeof (complex));
++		else
++			memset (m->r2m + 2 * idx, 0, insize * sizeof (complex));
++	}
++	LeaveCriticalSection (&m->cs);
++}
++
++// called in fexchange0: buffer for the down-slew gains, NULL if the tap is not active
++double* premon_gainbuf (int channel, int n)
++{
++	TXA_PREMON* m = &txa_premon[channel];
++	if (!m->inited || !_InterlockedOr (&m->run, 0) || n <= 0) return 0;
++	if (m->gain_size < n)
++	{
++		if (m->gain) _aligned_free (m->gain);
++		m->gain = (double *) malloc0 (n * sizeof (double));
++		m->gain_size = n;
++	}
++	return m->gain;
++}
++
++// called in fexchange0 (before r2_outidx moves)
++// mode: 0 = output zeros, 1 = plain copy, 2 = copy with gains
++void premon_from_r2 (int channel, int outidx, int outsize, int ringsize, double* gain, int mode)
++{
++	TXA_PREMON* m = &txa_premon[channel];
++	int i;
++	double g;
++	if (!m->inited) return;
++	EnterCriticalSection (&m->cs);
++	m->mon_valid = 0;
++	if (m->monout_size < outsize)
++	{
++		if (m->monout) _aligned_free (m->monout);
++		m->monout = (double *) malloc0 (outsize * sizeof (complex));
++		m->monout_size = outsize;
++	}
++	if (m->r2m && m->r2m_size == ringsize && outidx >= 0 && outidx + outsize <= ringsize)
++	{
++		for (i = 0; i < outsize; i++)
++		{
++			g = (mode == 0) ? 0.0 : ((mode == 2) ? gain[i] : 1.0);
++			m->monout[2 * i + 0] = g * m->r2m[2 * (outidx + i) + 0];
++			m->monout[2 * i + 1] = g * m->r2m[2 * (outidx + i) + 1];
++		}
++		m->mon_n = outsize;
++		m->mon_valid = 1;
++	}
++	LeaveCriticalSection (&m->cs);
++}
++
++PORT
++void SetTXAPreIQCMonitorRun (int channel, int run)
++{
++	TXA_PREMON* m = &txa_premon[channel];
++	if (!m->inited) return;
++	run = run ? 1 : 0;
++	if (_InterlockedExchange (&m->run, run) != run)
++	{
++		EnterCriticalSection (&m->cs);
++		if (m->r2m) memset (m->r2m, 0, m->r2m_size * sizeof (complex));
++		m->last_n = 0;
++		m->mon_valid = 0;
++		LeaveCriticalSection (&m->cs);
++	}
++}
++
++// Copies the monitor block produced by the last fexchange0 on this channel.
++// Returns nsamples on success, 0 otherwise (out is then left unchanged).
++PORT
++int GetTXAPreIQCMonitor (int channel, int nsamples, double* out)
++{
++	TXA_PREMON* m = &txa_premon[channel];
++	int ret = 0;
++	if (!m->inited || !_InterlockedOr (&m->run, 0) || nsamples <= 0) return 0;
++	EnterCriticalSection (&m->cs);
++	if (m->mon_valid && m->mon_n == nsamples)
++	{
++		memcpy (out, m->monout, nsamples * sizeof (complex));
++		m->mon_valid = 0;
++		ret = nsamples;
++	}
++	LeaveCriticalSection (&m->cs);
++	return ret;
++}
++// VA2CST - Pre-PureSignal monitor tap - end
++
+ void create_txa (int channel)
+ {
++	// VA2CST - Pre-PureSignal monitor tap - begin
++	premon_init (channel);
++	// VA2CST - Pre-PureSignal monitor tap - end
+ 	txa[channel].mode   = TXA_LSB;
+ 	txa[channel].f_low  = -5000.0;
+ 	txa[channel].f_high = - 100.0;
+@@ -480,6 +686,9 @@ void create_txa (int channel)
+ 
+ void destroy_txa (int channel)
+ {
++	// VA2CST - Pre-PureSignal monitor tap - begin
++	premon_destroy (channel);
++	// VA2CST - Pre-PureSignal monitor tap - end
+ 	// in reverse order, free each item we created
+ 	destroy_meter (txa[channel].outmeter.p);
+ 	destroy_resample (txa[channel].rsmpout.p);
+@@ -519,6 +728,9 @@ void destroy_txa (int channel)
+ 
+ void flush_txa (int channel)
+ {
++	// VA2CST - Pre-PureSignal monitor tap - begin
++	premon_flush (channel);
++	// VA2CST - Pre-PureSignal monitor tap - end
+ 	memset (txa[channel].inbuff,  0, 1 * ch[channel].dsp_insize  * sizeof (complex));
+ 	memset (txa[channel].outbuff, 0, 1 * ch[channel].dsp_outsize * sizeof (complex));
+ 	memset (txa[channel].midbuff, 0, 2 * ch[channel].dsp_size    * sizeof (complex));
+@@ -584,6 +796,9 @@ void xtxa (int channel)
+ 	xuslew (txa[channel].uslew.p);					// up-slew for AM, FM, and gens
+ 	xmeter (txa[channel].alcmeter.p);				// ALC Meter
+ 	xsiphon (txa[channel].sip1.p, 0);				// siphon data for display
++	// VA2CST - Pre-PureSignal monitor tap - begin
++	premon_capture (channel);						// copy for the monitor, before PS correction
++	// VA2CST - Pre-PureSignal monitor tap - end
+ 	xiqc (txa[channel].iqc.p0);						// PureSignal correction
+ 	xcfir(txa[channel].cfir.p);						// compensating FIR filter (used Protocol_2 only)
+ 	xresample (txa[channel].rsmpout.p);				// output resampler
+diff --git a/Project Files/Source/wdsp/amd.c b/Project Files/Source/wdsp/amd.c
+index 492ffcd..8589056 100644
+--- a/Project Files/Source/wdsp/amd.c	
++++ b/Project Files/Source/wdsp/amd.c	
+@@ -83,6 +83,7 @@ void init_amd(AMD a)
+ 	//fade leveler
+ 	a->dc = 0.0;
+ 	a->dc_insert = 0.0;
++	a->dc2 = 0.0;	// VA2CST - SAM stereo
+ 	a->mtauR = exp(-1.0 / (a->sample_rate * a->tauR));
+ 	a->onem_mtauR = 1.0 - a->mtauR;
+ 	a->mtauI = exp(-1.0 / (a->sample_rate * a->tauI));
+@@ -110,6 +111,7 @@ void flush_amd (AMD a)
+ {
+ 	a->dc = 0.0;
+ 	a->dc_insert = 0.0;
++	a->dc2 = 0.0;	// VA2CST - SAM stereo
+ }
+ 
+ void xamd (AMD a)
+@@ -146,18 +148,29 @@ void xamd (AMD a)
+ 				}
+ 
+ 			case 1:		//Synchronous AM Demodulator with Sideband Separation
++			case 2:		// VA2CST - DSB/ISB: same sideband separation, no carrier, no PLL (fixed oscillator)
+ 				{
++					// VA2CST - DSB/ISB: no fade leveler without a carrier
++					int fade = a->levelfade && (a->mode == 1);
+ 					for (i = 0; i < a->buff_size; i++)
+ 					{
++						if (a->mode == 2)	// VA2CST - DSB/ISB: fixed oscillator
++						{
++							vco[0] = 1.0;
++							vco[1] = 0.0;
++						}
++						else
++						{
+ 						vco[0] = cos(a->phs);
+ 						vco[1] = sin(a->phs);
++						}	// VA2CST - DSB/ISB
+ 
+ 						ai = a->in_buff[2 * i + 0] * vco[0];
+ 						bi = a->in_buff[2 * i + 0] * vco[1];
+ 						aq = a->in_buff[2 * i + 1] * vco[0];
+ 						bq = a->in_buff[2 * i + 1] * vco[1];
+ 
+-						if (a->sbmode != 0)
++						if ((a->sbmode != 0) || a->stereo)	// VA2CST - SAM stereo: separation also needed for stereo
+ 						{
+ 							a->a[0] = a->dsI;
+ 							a->b[0] = bi;
+@@ -210,7 +223,28 @@ void xamd (AMD a)
+ 							}
+ 						}
+ 
+-						if (a->levelfade)
++						// VA2CST - SAM stereo - begin
++						if (a->stereo && !a->nr_mono)	// with NR/ANF/SNB on: normal SAM below (sbmode is 0 in stereo -> LSB+USB)
++						{
++							// LSB -> I (left), USB -> Q (right); sbmode is ignored in stereo
++							double audioL = (ai_ps - bi_ps) + (aq_ps + bq_ps);
++							double audioR = (ai_ps + bi_ps) - (aq_ps - bq_ps);
++							if (fade)	// VA2CST - DSB/ISB: was a->levelfade
++							{
++								// same fade leveler as mono, one dc tracker per side, common carrier reference
++								a->dc  = a->mtauR * a->dc  + a->onem_mtauR * audioL;
++								a->dc2 = a->mtauR * a->dc2 + a->onem_mtauR * audioR;
++								a->dc_insert = a->mtauI * a->dc_insert + a->onem_mtauI * corr[0];
++								audioL += a->dc_insert - a->dc;
++								audioR += a->dc_insert - a->dc2;
++							}
++							a->out_buff[2 * i + 0] = audioL;
++							a->out_buff[2 * i + 1] = audioR;
++						}
++						else
++						{
++						// VA2CST - SAM stereo - end
++						if (fade)	// VA2CST - DSB/ISB: was a->levelfade
+ 						{
+ 							a->dc = a->mtauR * a->dc + a->onem_mtauR * audio;
+ 							a->dc_insert = a->mtauI * a->dc_insert + a->onem_mtauI * corr[0];
+@@ -218,7 +252,10 @@ void xamd (AMD a)
+ 						}
+ 						a->out_buff[2 * i + 0] = audio;
+ 						a->out_buff[2 * i + 1] = audio;
++						}	// VA2CST - SAM stereo
+ 
++						if (a->mode == 1)	// VA2CST - DSB/ISB: PLL only in SAM
++						{
+ 						if ((corr[0] == 0.0) && (corr[1] == 0.0)) corr[0] = 1.0;
+ 						det = atan2(corr[1], corr[0]);
+ 						del_out = a->fil_out;
+@@ -229,6 +266,7 @@ void xamd (AMD a)
+ 						a->phs += del_out;
+ 						while (a->phs >= TWOPI) a->phs -= TWOPI;
+ 						while (a->phs < 0.0) a->phs += TWOPI;
++						}	// VA2CST - DSB/ISB
+ 					}
+ 					break;
+ 				}
+@@ -274,6 +312,7 @@ SetRXAAMDRun(int channel, int run)
+ 		EnterCriticalSection (&ch[channel].csDSP);
+ 		a->run = run;
+ 		RXAbp1Set (channel);
++		RXAAMDStereoUpdatePanel (channel);	// VA2CST - SAM stereo
+ 		LeaveCriticalSection (&ch[channel].csDSP);
+ 	}
+ }
+@@ -281,8 +320,10 @@ SetRXAAMDRun(int channel, int run)
+ PORT void
+ SetRXAAMDSBMode(int channel, int sbmode)
+ {
++	RXAAMDDSBCheck (channel, sbmode, rxa[channel].amd.p->stereo);	// VA2CST - DSB/ISB
+ 	EnterCriticalSection (&ch[channel].csDSP);
+ 	rxa[channel].amd.p->sbmode = sbmode;
++	RXAAMDDSBSet (channel);											// VA2CST - DSB/ISB
+ 	LeaveCriticalSection (&ch[channel].csDSP);
+ }
+ 
+@@ -292,4 +333,58 @@ SetRXAAMDFadeLevel(int channel, int levelfade)
+ 	EnterCriticalSection (&ch[channel].csDSP);
+ 	rxa[channel].amd.p->levelfade = levelfade;
+ 	LeaveCriticalSection (&ch[channel].csDSP);
+-}
+\ No newline at end of file
++}
++
++// VA2CST - SAM stereo - begin
++// Tell the RXA patch panel whether SAM stereo is active, so its I->Q copy (non-BIN mono)
++// does not collapse the two sidebands back to mono. Call with csDSP held.
++void RXAAMDStereoUpdatePanel(int channel)
++{
++	AMD a = rxa[channel].amd.p;
++	rxa[channel].panel.p->amd_stereo = (a->run && (a->mode >= 1) && a->stereo && !a->nr_mono) ? 1 : 0;	// VA2CST - DSB/ISB: SAM (1) or DSB (2)
++}
++
++PORT void
++SetRXAAMDStereo(int channel, int stereo)
++{
++	RXAAMDDSBCheck (channel, rxa[channel].amd.p->sbmode, stereo ? 1 : 0);	// VA2CST - DSB/ISB
++	EnterCriticalSection (&ch[channel].csDSP);
++	rxa[channel].amd.p->stereo = stereo ? 1 : 0;
++	RXAAMDDSBSet (channel);													// VA2CST - DSB/ISB
++	RXAAMDStereoUpdatePanel (channel);
++	LeaveCriticalSection (&ch[channel].csDSP);
++}
++// VA2CST - SAM stereo - end
++
++// VA2CST - DSB/ISB - begin
++// In DSB the demodulator (mode 2, no PLL) runs only when Sideband Select is LSB, USB or Stereo (ISB).
++// With LSB+USB, DSB stays exactly as stock Thetis (no demodulator, I channel).
++int RXAAMDDSBRun (int channel, int sbmode, int stereo)
++{
++	return (rxa[channel].mode == RXA_DSB) && ((sbmode != 0) || stereo);
++}
++
++// Call WITHOUT csDSP held, before changing sbmode / stereo (bp1 gain, as SetRXAAMDRun does).
++void RXAAMDDSBCheck (int channel, int sbmode, int stereo)
++{
++	if (rxa[channel].mode == RXA_DSB)
++		RXAbp1Check (channel, RXAAMDDSBRun (channel, sbmode, stereo), rxa[channel].snba.p->run, rxa[channel].emnr.p->run,
++			rxa[channel].anf.p->run, rxa[channel].anr.p->run, rxa[channel].rnnr.p->run, rxa[channel].sbnr.p->run);
++}
++
++// Call WITH csDSP held, after changing sbmode / stereo.
++void RXAAMDDSBSet (int channel)
++{
++	AMD a = rxa[channel].amd.p;
++	if (rxa[channel].mode == RXA_DSB)
++	{
++		int run = RXAAMDDSBRun (channel, a->sbmode, a->stereo);
++		a->mode = 2;
++		if (a->run != run)
++		{
++			a->run = run;
++			RXAbp1Set (channel);
++		}
++	}
++}
++// VA2CST - DSB/ISB - end
+diff --git a/Project Files/Source/wdsp/amd.h b/Project Files/Source/wdsp/amd.h
+index aa0dfb2..da44812 100644
+--- a/Project Files/Source/wdsp/amd.h	
++++ b/Project Files/Source/wdsp/amd.h	
+@@ -72,6 +72,11 @@ typedef struct _amd
+ 	double dc_insert;					// dc component to insert in output
+ 	int sbmode;							// sideband mode
+ 	int levelfade;						// Fade Leveler switch
++	// VA2CST - SAM stereo - begin
++	int stereo;							// SAM stereo output: LSB -> I (left), USB -> Q (right)
++	double dc2;							// dc component, USB (right) channel in stereo mode
++	int nr_mono;						// set by RXA each block: a single-channel noise reducer is on -> normal SAM (LSB+USB) mono output
++	// VA2CST - SAM stereo - end
+ 
+ }amd, *AMD;
+ 
+@@ -115,4 +120,13 @@ extern __declspec (dllexport) void SetRXAAMDSBMode(int channel, int sbmode);
+ 
+ extern __declspec (dllexport) void SetRXAAMDFadeLevel(int channel, int levelfade);
+ 
++// VA2CST - SAM stereo - begin
++extern __declspec (dllexport) void SetRXAAMDStereo(int channel, int stereo);
++extern void RXAAMDStereoUpdatePanel(int channel);
++// VA2CST - DSB/ISB
++extern int RXAAMDDSBRun (int channel, int sbmode, int stereo);
++extern void RXAAMDDSBCheck (int channel, int sbmode, int stereo);
++extern void RXAAMDDSBSet (int channel);
++// VA2CST - SAM stereo - end
++
+ #endif
+\ No newline at end of file
+diff --git a/Project Files/Source/wdsp/ammod.c b/Project Files/Source/wdsp/ammod.c
+index e20f827..170fe8f 100644
+--- a/Project Files/Source/wdsp/ammod.c	
++++ b/Project Files/Source/wdsp/ammod.c	
+@@ -26,6 +26,16 @@ warren@wpratt.com
+ 
+ #include "comm.h"
+ 
++// VA2CST - AM carrier control - begin
++// Recalculate the envelope follower smoothing coefficients from the times and sample rate
++static void calc_cc_ammod (AMMOD a)
++{
++	double r = (a->rate > 0) ? (double)a->rate : 48000.0;
++	a->cc_att_coef = (a->cc_attack  > 0.0) ? exp (-1.0 / (r * a->cc_attack))  : 0.0;
++	a->cc_rel_coef = (a->cc_release > 0.0) ? exp (-1.0 / (r * a->cc_release)) : 0.0;
++}
++// VA2CST - AM carrier control - end
++
+ AMMOD create_ammod (int run, int mode, int size, double* in, double* out, double c_level)
+ {
+ 	AMMOD a = (AMMOD) malloc0 (sizeof (ammod));
+@@ -37,6 +47,20 @@ AMMOD create_ammod (int run, int mode, int size, double* in, double* out, double
+ 	a->c_level = c_level;
+ 	a->a_level = 1.0 - a->c_level;
+ 	a->mult = 1.0 / sqrt (2.0);
++	// VA2CST - AM asymmetry - begin
++	a->asym_run = 0;
++	a->pos_peak = 1.5;
++	a->neg_limit = 0.95;
++	// VA2CST - AM asymmetry - end
++	// VA2CST - AM carrier control - begin
++	a->cc_mode = 0;
++	a->cc_depth = 1.0 - pow (10.0, -3.0 / 20.0);	// 3 dB
++	a->cc_attack = 0.005;	// 5 ms
++	a->cc_release = 0.300;	// 300 ms
++	a->cc_env = 0.0;
++	a->rate = 48000;	// updated by setSamplerate_ammod() and the setters
++	calc_cc_ammod (a);
++	// VA2CST - AM carrier control - end
+ 	return a;
+ }
+ 
+@@ -47,7 +71,9 @@ void destroy_ammod (AMMOD a)
+ 
+ void flush_ammod (AMMOD a)
+ {
+-
++	// VA2CST - AM carrier control - begin
++	a->cc_env = 0.0;
++	// VA2CST - AM carrier control - end
+ }
+ 
+ void xammod (AMMOD a)
+@@ -58,8 +84,51 @@ void xammod (AMMOD a)
+ 		switch (a->mode)
+ 		{
+ 		case 0:	// AM
+-			for (i = 0; i < a->size; i++)
+-				a->out[2 * i + 0] = a->out[2 * i + 1] = a->mult * (a->c_level + a->a_level * a->in[2 * i + 0]);
++			// VA2CST - AM asymmetry - begin (asymmetric path, original code kept in else branch)
++			if (a->asym_run || a->cc_mode)	// VA2CST - AM carrier control: also enter for carrier control
++			{
++				for (i = 0; i < a->size; i++)
++				{
++					double x = a->in[2 * i + 0];
++					double s, env;
++					double c = a->c_level;		// effective carrier for this sample
++					// VA2CST - AM carrier control - begin
++					if (a->cc_mode)
++					{
++						// Envelope follower on the audio: fast attack, slow release
++						double ax = fabs (x);
++						double e;
++						if (ax > a->cc_env)
++							a->cc_env = a->cc_att_coef * a->cc_env + (1.0 - a->cc_att_coef) * ax;
++						else
++							a->cc_env = a->cc_rel_coef * a->cc_env + (1.0 - a->cc_rel_coef) * ax;
++						e = (a->cc_env > 1.0) ? 1.0 : a->cc_env;
++						if (a->cc_mode == 1)
++							c *= 1.0 - a->cc_depth * e;			// AMC: carrier down on loud audio
++						else
++							c *= 1.0 - a->cc_depth * (1.0 - e);	// DCC: carrier down on silence
++					}
++					// VA2CST - AM carrier control - end
++					// Same scaling as the original AM path (c_level + a_level * x),
++					// so the negative side matches "Off" exactly until the limit.
++					s = a->a_level * x;
++					if (a->asym_run && x >= 0.0)
++						s *= a->pos_peak;		// positive half: expanded by pos_peak
++					else if (s < -a->neg_limit * c)
++						s = -a->neg_limit * c;	// negative half: never below (1 - neg_limit) of the (effective) carrier
++					env = c + s;
++					// Safety clamp: never exceed full scale or go below zero
++					if (env > 1.0) env = 1.0;
++					if (env < 0.0) env = 0.0;
++					a->out[2 * i + 0] = a->out[2 * i + 1] = a->mult * env;
++				}
++			}
++			else
++			{
++				for (i = 0; i < a->size; i++)
++					a->out[2 * i + 0] = a->out[2 * i + 1] = a->mult * (a->c_level + a->a_level * a->in[2 * i + 0]);
++			}
++			// VA2CST - AM asymmetry - end
+ 			break;
+ 		case 1:	// DSB
+ 			for (i = 0; i < a->size; i++)
+@@ -86,7 +155,10 @@ void setBuffers_ammod (AMMOD a, double* in, double* out)
+ 
+ void setSamplerate_ammod (AMMOD a, int rate)
+ {
+-
++	// VA2CST - AM carrier control - begin
++	a->rate = rate;
++	calc_cc_ammod (a);
++	// VA2CST - AM carrier control - end
+ }
+ 
+ void setSize_ammod (AMMOD a, int size)
+@@ -107,4 +179,70 @@ SetTXAAMCarrierLevel (int channel, double c_level)
+ 	txa[channel].ammod.p->c_level = c_level;
+ 	txa[channel].ammod.p->a_level = 1.0 - c_level;
+ 	LeaveCriticalSection (&ch[channel].csDSP);
+-}
+\ No newline at end of file
++}
++
++// VA2CST - AM asymmetry - begin
++PORT void
++SetTXAAMAsymRun (int channel, int run)
++{
++	EnterCriticalSection (&ch[channel].csDSP);
++	txa[channel].ammod.p->asym_run = run;
++	LeaveCriticalSection (&ch[channel].csDSP);
++}
++
++PORT void
++SetTXAAMAsymPosPeak (int channel, double pos_peak)
++{
++	EnterCriticalSection (&ch[channel].csDSP);
++	txa[channel].ammod.p->pos_peak = pos_peak;
++	LeaveCriticalSection (&ch[channel].csDSP);
++}
++
++PORT void
++SetTXAAMAsymNegLimit (int channel, double neg_limit)
++{
++	EnterCriticalSection (&ch[channel].csDSP);
++	txa[channel].ammod.p->neg_limit = neg_limit;
++	LeaveCriticalSection (&ch[channel].csDSP);
++}
++// VA2CST - AM asymmetry - end
++
++// VA2CST - AM carrier control - begin
++PORT void
++SetTXAAMCarrierCtrlMode (int channel, int mode)
++{
++	EnterCriticalSection (&ch[channel].csDSP);
++	txa[channel].ammod.p->cc_mode = mode;
++	txa[channel].ammod.p->cc_env = 0.0;
++	LeaveCriticalSection (&ch[channel].csDSP);
++}
++
++PORT void
++SetTXAAMCarrierCtrlDepth (int channel, double depth_db)
++{
++	EnterCriticalSection (&ch[channel].csDSP);
++	// dB of carrier reduction -> linear fraction removed (3 dB -> 0.292)
++	txa[channel].ammod.p->cc_depth = 1.0 - pow (10.0, -depth_db / 20.0);
++	LeaveCriticalSection (&ch[channel].csDSP);
++}
++
++PORT void
++SetTXAAMCarrierCtrlAttack (int channel, double attack_ms)
++{
++	EnterCriticalSection (&ch[channel].csDSP);
++	txa[channel].ammod.p->cc_attack = attack_ms / 1000.0;
++	txa[channel].ammod.p->rate = ch[channel].dsp_rate;
++	calc_cc_ammod (txa[channel].ammod.p);
++	LeaveCriticalSection (&ch[channel].csDSP);
++}
++
++PORT void
++SetTXAAMCarrierCtrlRelease (int channel, double release_ms)
++{
++	EnterCriticalSection (&ch[channel].csDSP);
++	txa[channel].ammod.p->cc_release = release_ms / 1000.0;
++	txa[channel].ammod.p->rate = ch[channel].dsp_rate;
++	calc_cc_ammod (txa[channel].ammod.p);
++	LeaveCriticalSection (&ch[channel].csDSP);
++}
++// VA2CST - AM carrier control - end
+diff --git a/Project Files/Source/wdsp/ammod.h b/Project Files/Source/wdsp/ammod.h
+index db32ee3..f06ba82 100644
+--- a/Project Files/Source/wdsp/ammod.h	
++++ b/Project Files/Source/wdsp/ammod.h	
+@@ -37,6 +37,21 @@ typedef struct _ammod
+ 	double c_level;
+ 	double a_level;
+ 	double mult;
++	// VA2CST - AM asymmetry - begin
++	int    asym_run;     // asymmetric AM enable
++	double pos_peak;     // positive peak modulation (1.0 = 100%, 1.5 = 150%)
++	double neg_limit;    // negative modulation limit (0.95 = 95%)
++	// VA2CST - AM asymmetry - end
++	// VA2CST - AM carrier control - begin
++	int    cc_mode;      // carrier control: 0 = off, 1 = AMC (reduce on loud audio), 2 = DCC (reduce on silence)
++	double cc_depth;     // max carrier reduction, linear fraction (3 dB -> 0.292)
++	double cc_attack;    // envelope attack time (s)
++	double cc_release;   // envelope release time (s)
++	double cc_att_coef;  // attack smoothing coefficient
++	double cc_rel_coef;  // release smoothing coefficient
++	double cc_env;       // envelope follower state (0..1)
++	int    rate;         // sample rate (Hz)
++	// VA2CST - AM carrier control - end
+ }ammod, *AMMOD;
+ 
+ extern AMMOD create_ammod (int run, int mode, int size, double* in, double* out, double c_level);
+@@ -57,4 +72,22 @@ extern void setSize_ammod (AMMOD a, int size);
+ 
+ extern __declspec (dllexport) void SetTXAAMCarrierLevel (int channel, double c_level);
+ 
++// VA2CST - AM asymmetry - begin
++extern __declspec (dllexport) void SetTXAAMAsymRun (int channel, int run);
++
++extern __declspec (dllexport) void SetTXAAMAsymPosPeak (int channel, double pos_peak);
++
++extern __declspec (dllexport) void SetTXAAMAsymNegLimit (int channel, double neg_limit);
++// VA2CST - AM asymmetry - end
++
++// VA2CST - AM carrier control - begin
++extern __declspec (dllexport) void SetTXAAMCarrierCtrlMode (int channel, int mode);
++
++extern __declspec (dllexport) void SetTXAAMCarrierCtrlDepth (int channel, double depth_db);
++
++extern __declspec (dllexport) void SetTXAAMCarrierCtrlAttack (int channel, double attack_ms);
++
++extern __declspec (dllexport) void SetTXAAMCarrierCtrlRelease (int channel, double release_ms);
++// VA2CST - AM carrier control - end
++
+ #endif
+\ No newline at end of file
+diff --git a/Project Files/Source/wdsp/iobuffs.c b/Project Files/Source/wdsp/iobuffs.c
+index 1d9668f..fea64fe 100644
+--- a/Project Files/Source/wdsp/iobuffs.c	
++++ b/Project Files/Source/wdsp/iobuffs.c	
+@@ -461,6 +461,51 @@ void flush_iobuffs (int channel)
+ }
+ 
+ 
++// VA2CST - Pre-PureSignal monitor tap - begin
++extern double* premon_gainbuf (int channel, int n);
++extern void premon_from_r2 (int channel, int outidx, int outsize, int ringsize, double* gain, int mode);
++
++// Same state machine as downslew0, run on local copies (no state or flag change):
++// gives the gain downslew0 is about to apply to each output sample.
++static void premon_downslew_gains (IOB a, double* g)
++{
++	int i;
++	int dstate = a->slew.dstate;
++	int dcount = a->slew.dcount;
++	for (i = 0; i < a->out_size; i++)
++	{
++		switch (dstate)
++		{
++		case BEGIN:
++			g[i] = 1.0;
++			if (a->slew.ndeldown > 0)		{ dstate = DELAYDOWN; dcount = a->slew.ndeldown; }
++			else if (a->slew.ntdown > 0)	{ dstate = DOWNSLEW;  dcount = a->slew.ntdown; }
++			else							{ dstate = ZERO;      dcount = a->out_size; }
++			break;
++		case DELAYDOWN:
++			g[i] = 1.0;
++			if (dcount-- == 0)
++			{
++				if (a->slew.ntdown > 0)		{ dstate = DOWNSLEW; dcount = a->slew.ntdown; }
++				else						{ dstate = ZERO;     dcount = a->out_size; }
++			}
++			break;
++		case DOWNSLEW:
++			g[i] = a->slew.cdown[a->slew.ntdown - dcount];
++			if (dcount-- == 0)				{ dstate = ZERO; dcount = a->out_size; }
++			break;
++		case ZERO:
++			g[i] = 0.0;
++			if (dcount-- == 0)				dstate = OFF;
++			break;
++		default:	// OFF
++			g[i] = 0.0;
++			break;
++		}
++	}
++}
++// VA2CST - Pre-PureSignal monitor tap - end
++
+ PORT	//double, interleaved I/Q
+ void fexchange0 (int channel, double* in, double* out, int* error)
+ {
+@@ -492,9 +537,17 @@ void fexchange0 (int channel, double* in, double* out, int* error)
+ 		if ((a->r2_havesamps -= a->out_size) < 0) a->r2_havesamps = 0;
+ 		LeaveCriticalSection (&a->r2_ControlSection);
+ 		if (a->bfo) WaitForSingleObject (a->Sem_OutReady, INFINITE);
++		// VA2CST - Pre-PureSignal monitor tap - begin
++		{
++		double* premon_g = premon_gainbuf (channel, a->out_size);	// NULL when the tap is off
++		int premon_mode = 0;
++		// VA2CST - Pre-PureSignal monitor tap - end
+ 		if (a->bfo || doit)
+ 			if (_InterlockedAnd (&a->slew.downflag, 1))
+ 			{
++				// VA2CST - Pre-PureSignal monitor tap - begin
++				if (premon_g) { premon_downslew_gains (a, premon_g); premon_mode = 2; }
++				// VA2CST - Pre-PureSignal monitor tap - end
+ 				downslew0 (a, out);
+ 				if (!_InterlockedAnd (&a->slew.downflag, 1))
+ 				{
+@@ -503,12 +556,20 @@ void fexchange0 (int channel, double* in, double* out, int* error)
+ 				}
+ 			}
+ 			else
++			{
+ 				memcpy (out, a->r2_baseptr + 2 * a->r2_outidx, a->out_size * sizeof (complex));
++				premon_mode = 1;	// VA2CST - Pre-PureSignal monitor tap
++			}
+ 		else
+ 		{
+ 			memset (out, 0, a->out_size * sizeof (complex));
+ 			*error += -2;
+ 		}
++		// VA2CST - Pre-PureSignal monitor tap - begin
++		if (premon_g)
++			premon_from_r2 (channel, a->r2_outidx, a->out_size, a->r2_active_buffsize, premon_g, premon_mode);
++		}
++		// VA2CST - Pre-PureSignal monitor tap - end
+ 		if ((a->r2_outidx += a->out_size) == a->r2_active_buffsize)
+ 			a->r2_outidx = 0;
+ 		LeaveCriticalSection (&ch[channel].csEXCH);
+diff --git a/Project Files/Source/wdsp/main.c b/Project Files/Source/wdsp/main.c
+index 9821af1..7c25984 100644
+--- a/Project Files/Source/wdsp/main.c	
++++ b/Project Files/Source/wdsp/main.c	
+@@ -26,6 +26,10 @@ warren@wpratt.com
+ 
+ #include "comm.h"
+ 
++// VA2CST - Pre-PureSignal monitor tap - begin
++extern void premon_to_r2 (int channel, int idx, int insize, int ringsize);
++// VA2CST - Pre-PureSignal monitor tap - end
++
+ void wdspmain (void *pargs)
+ {
+ 	DWORD taskIndex = 0;
+@@ -47,9 +51,17 @@ void wdspmain (void *pargs)
+ 				xrxa (channel);
+ 				break;
+ 			case 1:		// txa
++			{
++				// VA2CST - Pre-PureSignal monitor tap - begin
++				int premon_idx = ch[channel].iob.pd->r2_inidx;
++				// VA2CST - Pre-PureSignal monitor tap - end
+ 				dexchange (channel, txa[channel].outbuff, txa[channel].inbuff);
++				// VA2CST - Pre-PureSignal monitor tap - begin
++				premon_to_r2 (channel, premon_idx, ch[channel].iob.pd->r2_insize, ch[channel].iob.pd->r2_active_buffsize);
++				// VA2CST - Pre-PureSignal monitor tap - end
+ 				xtxa (channel);
+ 				break;
++			}
+ 			case 31:	//
+ 
+ 				break;
+diff --git a/Project Files/Source/wdsp/patchpanel.c b/Project Files/Source/wdsp/patchpanel.c
+index d654132..a49e76e 100644
+--- a/Project Files/Source/wdsp/patchpanel.c	
++++ b/Project Files/Source/wdsp/patchpanel.c	
+@@ -58,8 +58,12 @@ void xpanel (PANEL a)
+ 	double I, Q;
+ 	double gainI = a->gain1 * a->gain2I;
+ 	double gainQ = a->gain1 * a->gain2Q;
++	// VA2CST - SAM stereo - begin
++	int copy = a->copy;
++	if ((copy == 1) && a->amd_stereo) copy = 0;	// keep LSB (I) and USB (Q) separate
++	// VA2CST - SAM stereo - end
+ 	// inselect is either 0(neither), 1(Q), 2(I), or 3(both)
+-	switch (a->copy)
++	switch (copy)	// VA2CST - SAM stereo: was a->copy
+ 	{
+ 	case 0:	// no copy
+ 		for (i = 0; i < a->size; i++)
+diff --git a/Project Files/Source/wdsp/patchpanel.h b/Project Files/Source/wdsp/patchpanel.h
+index be325d5..7d86ae7 100644
+--- a/Project Files/Source/wdsp/patchpanel.h	
++++ b/Project Files/Source/wdsp/patchpanel.h	
+@@ -39,6 +39,7 @@ typedef struct _patchpanel
+ 	double gain2Q;
+ 	int inselect;
+ 	int copy;
++	int amd_stereo;		// VA2CST - SAM stereo: when 1, an I->Q copy (copy == 1) is skipped (RXA only)
+ } panel, *PANEL;
+ 
+ extern PANEL create_panel (int channel, int run, int size, double* in, double* out, double gain1, double gain2I, double gain2Q, int inselect, int copy);

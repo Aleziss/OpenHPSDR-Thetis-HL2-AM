@@ -338,6 +338,7 @@ namespace Thetis
             this.RXCBLPosition = rx.rx_cbl_position;
             this.RXAMDFadeLevel = rx.rx_amd_fadelevel;
             this.RXAMDSBMode = rx.rx_amd_sbmode;
+            this.RXAMDStereo = rx.rx_amd_stereo; // VA2CST - SAM stereo
             this.RXBandpassWindow = rx.rx_bandpass_window;
             this.RXPreGenRun = rx.rx_pregen_run;
             this.RXPreGenMode = rx.rx_pregen_mode;
@@ -441,6 +442,7 @@ namespace Thetis
             RXCBLPosition = rx_cbl_position;
             RXAMDFadeLevel = rx_amd_fadelevel;
             RXAMDSBMode = rx_amd_sbmode;
+            RXAMDStereo = rx_amd_stereo; // VA2CST - SAM stereo
             RXBandpassWindow = rx_bandpass_window;
             RXPreGenRun = rx_pregen_run;
             RXPreGenMode = rx_pregen_mode;
@@ -1716,6 +1718,28 @@ namespace Thetis
                 }
             }
         }
+
+        // VA2CST - SAM stereo - begin
+        // SAM stereo output: LSB -> left, USB -> right (0 = off, 1 = on)
+        private int rx_amd_stereo_dsp = 0;
+        private int rx_amd_stereo = 0;
+        public int RXAMDStereo
+        {
+            get { return rx_amd_stereo; }
+            set
+            {
+                rx_amd_stereo = value;
+                if (update)
+                {
+                    if (value != rx_amd_stereo_dsp || force)
+                    {
+                        WDSP.SetRXAAMDStereo(WDSP.id(thread, subrx), value);
+                        rx_amd_stereo_dsp = value;
+                    }
+                }
+            }
+        }
+        // VA2CST - SAM stereo - end
 
         private int rx_bandpass_window_dsp = 0;
         private int rx_bandpass_window = 0;
