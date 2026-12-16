@@ -1,3 +1,7 @@
+> [!IMPORTANT]
+> **This repository has moved to [OpenHPSDR-Thetis-HL2-Mods](https://github.com/Aleziss/OpenHPSDR-Thetis-HL2-Mods).**
+> All the features below (AM, SAS / ISB, monitor, HL2 IO Board / ATU) are now there, together with the RAC (Canada) HF band plan. New versions will only be published there. This repository is kept for reference.
+
 # Thetis AM — VA2CST edition
 
 A modified build of **OpenHPSDR Thetis** (MI0BOT fork, for the Hermes-Lite 2) with extra **AM transmit features**, **stereo AM / DSB receive (SAS, ISB)**, an improved **TX monitor**, and **HL2 IO Board / ATU** improvements.
